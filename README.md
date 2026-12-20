@@ -65,3 +65,5 @@ A hostname change is metadata. A new installation always enrols with fresh keys,
 Test whether strict matching and cheap local recording are useful before committing to an index or a service. Keep Atuin installed during synthetic and isolated tests. Compare interactive daemon mode separately from one-shot CLI results. A narrow Atuin contribution remains viable if matching is the only meaningful improvement.
 
 See the [joint naming screen](https://github.com/jmylchreest/indicis/blob/main/docs/names.md).
+
+See [contributing](CONTRIBUTING.md) and the [changelog](CHANGELOG.md).
