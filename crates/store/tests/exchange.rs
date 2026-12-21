@@ -630,3 +630,49 @@ fn compact_fails_closed_and_handles_out_of_order_delivery() {
     a.id = a.store.identity().unwrap();
     assert_eq!(b.count(true), 2);
 }
+
+#[test]
+fn interrupted_compaction_keeps_one_view_across_checkpoint_switch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Host::new(tmp.path(), "a");
+    let b = Host::new(tmp.path(), "b");
+    a.run(Operation::CreateGroup).unwrap();
+    b.run(Operation::Join(a.pin())).unwrap();
+    a.run(Operation::Approve(b.pin())).unwrap();
+    b.run(Operation::Sync).unwrap();
+    for cmd in ["echo first", "echo second"] {
+        a.record(cmd);
+        a.run(Operation::Sync).unwrap();
+    }
+    let before = published_files(&a.dir);
+    let mut live =
+        recursh_store::LiveHistory::new(&b.store, &b.id, &b.key, Some(b.dir.clone())).unwrap();
+    let ids = |history: &History| {
+        history
+            .events()
+            .map(|e| e.id.to_string())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let expected = ids(live.history());
+    assert_eq!(expected.len(), 2);
+    a.run(Operation::Compact { dry_run: false }).unwrap();
+    let after = published_files(&a.dir);
+    // Simulate a stop after writing the replacement but before switching the inventory.
+    for (path, bytes) in &before {
+        fs::write(path, bytes).unwrap();
+    }
+    live.refresh().unwrap();
+    assert_eq!(ids(live.history()), expected);
+    assert_eq!(b.count(true), 2);
+    // The new checkpoint is durable but old files have yet to be unlinked.
+    for (path, bytes) in &after {
+        fs::write(path, bytes).unwrap();
+    }
+    live.refresh().unwrap();
+    assert_eq!(ids(live.history()), expected);
+    assert_eq!(b.count(true), 2);
+    assert_eq!(
+        a.run(Operation::Compact { dry_run: false }).unwrap(),
+        "Nothing to compact"
+    );
+}

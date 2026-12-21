@@ -353,12 +353,38 @@ impl Store {
     /// # Errors
     /// Rejects unsafe input, stale credentials and incomplete previous commits.
     pub fn append(&self, id: &Identity, key: &Key, event: &Event) -> Result<()> {
+        self.append_with(id, key, event, || self.lock_for(Duration::from_millis(650)))
+    }
+
+    /// Queue behind the current writer without polling. Only call from a hook
+    /// with an external deadline, since the kernel lock can wait indefinitely.
+    /// # Errors
+    /// As for [`Self::append`]. Refuse a late handoff to leave time for durable writes.
+    pub fn capture(&self, id: &Identity, key: &Key, event: &Event) -> Result<()> {
+        self.append_with(id, key, event, || {
+            let file = self.local_file("lock", true)?;
+            let start = Instant::now();
+            file.lock()?;
+            if start.elapsed() >= Duration::from_millis(650) {
+                return Err(Error::Busy);
+            }
+            Ok(file)
+        })
+    }
+
+    fn append_with(
+        &self,
+        id: &Identity,
+        key: &Key,
+        event: &Event,
+        acquire: impl FnOnce() -> Result<File>,
+    ) -> Result<()> {
         if !id.active || event.writer != id.writer {
             return Err(Error::Changed);
         }
         event.screen()?;
         let raw = Zeroizing::new(serde_json::to_vec(event).map_err(|_| Error::Invalid)?);
-        let _guard = self.lock_for(Duration::from_millis(650))?;
+        let _guard = acquire()?;
         self.validate(id)?;
         let offset = self.end(key)?;
         let frame = seal(key, &offset.to_le_bytes(), &raw)?;
