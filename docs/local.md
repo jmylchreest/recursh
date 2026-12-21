@@ -108,6 +108,8 @@ palette = "auto" # auto, ocean, plum, ember or light
 motion = "auto" # auto, off, subtle, ambient or fine
 ```
 
+Recursh ignores unknown settings and falls back per key when a value is invalid. An invalid scope, malformed search section or unreadable TOML syntax limits searches to local history unless you explicitly override the scope. A missing file uses the usual global default. F2 preserves unknown keys and refuses to overwrite malformed TOML.
+
 Global search includes eligible peers after pairing. Use `--local` or `--shared` for one command. Flags override `RECURSH_SCOPE`, which overrides the file. Set `RECURSH_UI` to override the initial picker style. Without a preference the widget starts compact and the standalone picker starts expanded.
 
 Compact shows one match above the query. Tab expands the list with the first match closest to the prompt. Set `position = "below"` to put the prompt first. Use `style = "inline"` for a single line.

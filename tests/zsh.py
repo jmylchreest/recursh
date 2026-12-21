@@ -358,7 +358,14 @@ def exercise(root):
         assert cli("history", "--json") == cli("search", "--all", "--json")
         config = Path(root) / ".config/recursh/config.toml"
         config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text('[search]\nhosts=["amber","cedar"]\n')
+        config.write_text("[ui\n")
+        assert b"freshmarker" in cli("search", "freshmarker")
+        send("\x12")
+        expect("[local]")
+        send("\x07")
+        expect("READY> ")
+        assert config.read_text() == "[ui\n"
+        config.write_text('[search]\nhosts=["amber","cedar"]\nmode="unknown"\n[ui]\nstyle="bad"\nfuture=true\n')
         send("host-probe\x12")
         expect("@amber, cedar: host-probe")
         send("\x07")

@@ -3,7 +3,7 @@ use super::{
     dialog::{Dialog, Row},
     table::Columns,
 };
-use crate::config::{Age, Column, Config, Motion, Palette};
+use crate::config::{Age, Column, Motion, Palette};
 use anyhow::{Result, ensure};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use recursh_core::paths::Root;
@@ -36,8 +36,12 @@ fn save(path: &Path, ui: &Ui) -> Result<()> {
     ensure!(!path.is_symlink(), "config is a symlink");
     let mut doc = match fs::read_to_string(path) {
         Ok(data) => {
-            toml::from_str::<Config>(&data)?;
-            data.parse::<DocumentMut>()?
+            let doc = data.parse::<DocumentMut>()?;
+            ensure!(
+                doc.get("ui").is_none_or(toml_edit::Item::is_table_like),
+                "invalid ui table"
+            );
+            doc
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => DocumentMut::new(),
         Err(e) => return Err(e.into()),
@@ -62,7 +66,7 @@ fn save(path: &Path, ui: &Ui) -> Result<()> {
         *item = toml_edit::Item::Value(value);
     }
     let data = doc.to_string();
-    toml::from_str::<Config>(&data)?;
+    data.parse::<toml::Table>()?;
     let parent = path
         .parent()
         .ok_or_else(|| anyhow::anyhow!("missing config directory"))?;
@@ -77,7 +81,7 @@ fn save_error(error: &anyhow::Error) -> String {
     if let Some(e) = error.downcast_ref::<io::Error>() {
         return e.kind().to_string();
     }
-    if error.is::<toml::de::Error>() {
+    if error.is::<toml::de::Error>() || error.is::<toml_edit::TomlError>() {
         return "invalid config.toml".into();
     }
     if error.is::<tempfile::PersistError>() {
@@ -259,10 +263,21 @@ impl Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
     #[test]
-    fn legacy_motion_uses_fine() -> Result<()> {
-        let config: Config = toml::from_str("[ui]\nmotion='rich'")?;
+    fn legacy_motion_uses_fine() {
+        let config = Config::parse("[ui]\nmotion='rich'");
         assert_eq!(config.ui.motion, Motion::Fine);
+    }
+    #[test]
+    fn malformed_documents_are_not_overwritten() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("config.toml");
+        for original in ["[ui", "ui = 1", "[[ui]]"] {
+            fs::write(&path, original)?;
+            assert!(save(&path, &Ui::default()).is_err());
+            assert_eq!(fs::read_to_string(&path)?, original);
+        }
         Ok(())
     }
     #[test]
@@ -273,14 +288,15 @@ mod tests {
         save(&path, &ui)?;
         fs::write(
             &path,
-            "[search]\nscope='local'\n[ui]\nprompt='test'\nage='auto' # note\n",
+            "[search]\nscope='local'\n[ui]\nprompt='test'\nfuture=true\nage='bad' # note\n",
         )?;
         change(&mut ui, 3, true, &[]);
         change(&mut ui, 9, false, &[]);
         save(&path, &ui)?;
         let data = fs::read_to_string(&path)?;
+        assert!(data.contains("future=true"));
         assert!(data.contains("# note") && data.contains("scope='local'"));
-        let saved = toml::from_str::<Config>(&data)?.ui;
+        let saved = Config::parse(&data).ui;
         assert_eq!(saved.prompt.as_deref(), Some("test"));
         assert_eq!(saved.age, Age::Iso);
         assert!(saved.fields().contains(&Column::Shell));

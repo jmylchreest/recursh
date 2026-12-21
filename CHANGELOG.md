@@ -19,6 +19,7 @@
 
 ### Fixed
 
+- Keep search usable with invalid settings. A broken config or scope falls back to local history.
 - Status lists captured and imported executions separately.
 - Remove blank lines from release checksums and verify them with shasum.
 - Pass the release PR token to release-plz through `GIT_TOKEN`.

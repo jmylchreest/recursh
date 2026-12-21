@@ -91,7 +91,7 @@ impl Screen {
     fn open(widget: bool) -> Result<Self> {
         let tty = OpenOptions::new().write(true).open("/dev/tty")?;
         let config = crate::config::Config::load()?;
-        let style = config.style(widget)?;
+        let style = config.style(widget);
         terminal::enable_raw_mode()?;
         let mut screen = Self {
             #[cfg(test)]

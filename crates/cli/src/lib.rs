@@ -180,7 +180,7 @@ impl Scope {
         if self.shared || self.local {
             return Ok(self.shared);
         }
-        config::Config::load()?.global()
+        Ok(config::Config::load()?.global())
     }
 }
 impl View {
