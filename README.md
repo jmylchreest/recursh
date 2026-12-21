@@ -10,7 +10,7 @@ History stays on your machine unless you [pair devices](docs/sharing.md). Search
 
 Recursh 0.0.1 is experimental. Keep your existing history and try it with sample commands first. The CLI targets Linux and macOS. Windows support is limited to the core library.
 
-Build from the repository root with Rust 1.97 or newer and access to the pinned Indicis revision.
+Build from the repository root with Rust 1.97 or newer.
 
 ```sh
 cargo build --locked --release

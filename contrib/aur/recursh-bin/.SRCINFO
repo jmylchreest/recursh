@@ -15,6 +15,6 @@ pkgbase = recursh-bin
 	options = !strip
 	options = !debug
 	source = recursh-0.0.1-x86_64.tar.xz::https://github.com/jmylchreest/recursh/releases/download/v0.0.1/recursh-cli-x86_64-unknown-linux-gnu.tar.xz
-	sha256sums = c3036f470d79e484f2edb7d1d0ea180836d3615ef5a7aff3fdaf7dd4842f0302
+	sha256sums = c07f54e6efbfbaf633d707efdf132c6a0b199528348074fd431b22eb35a79db0
 
 pkgname = recursh-bin

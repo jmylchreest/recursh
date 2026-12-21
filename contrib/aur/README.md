@@ -2,7 +2,7 @@
 
 Choose one package. Neither edits your shell configuration.
 
-- `recursh` builds the current main branch with Cargo. Run `makepkg -si` in the `recursh` directory with Rust 1.97 or newer and access to the pinned Indicis revision.
+- `recursh` builds the current main branch with Cargo. Run `makepkg -si` in the `recursh` directory with Rust 1.97 or newer.
 - `recursh-bin` installs the Linux x86-64 archive. Once a release exists, download its attached `recursh-bin.PKGBUILD` as `PKGBUILD` in an empty directory and run `makepkg -si`.
 
 The repository contains development recipes. Only the recipe attached to a release has the checksum of the published archive. To prepare a package from a trusted build, run the following from the repository root.

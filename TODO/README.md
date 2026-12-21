@@ -5,7 +5,7 @@ Use [the acceptance cases](../docs/plan.md) and synthetic data for development. 
 ## 1. Indicis integration
 
 - [x] Update the Rust crate and lockfile to Indicis 0.0.1. Run release tests against the sibling repository.
-- [ ] Confirm the pinned commit is available to public builds.
+- [x] Confirm the pinned commit is available to public builds.
 - [ ] Keep the embedded Rust library as the Recursh engine. Follow the native Go and JavaScript readers on the Indicis side. Test equivalent features with shared synthetic vectors for Unicode, ties and prefix handling. Distinguish static Colophon v1 ranking from newest-first shell history. Never publish a static site index of private history.
 - [ ] Keep application policy, key custody, visibility and shell rendering in Recursh. Compare literal, optional fuzzy and ranked results against labelled fixtures before changing modes.
 
