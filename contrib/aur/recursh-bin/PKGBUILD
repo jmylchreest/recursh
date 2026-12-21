@@ -9,7 +9,7 @@ license=('MIT')
 depends=('glibc' 'libgcc')
 optdepends=('zsh: interactive history integration' 'keyutils: passphrase session cache' 'org.freedesktop.secrets: automatic key storage')
 provides=("recursh=$pkgver")
-conflicts=('recursh')
+conflicts=('recursh' 'recursh-git')
 options=('!strip' '!debug')
 _archive="recursh-cli-${CARCH}-unknown-linux-gnu"
 source=("recursh-$pkgver-$CARCH.tar.xz::$url/releases/download/v$pkgver/$_archive.tar.xz")
