@@ -4,6 +4,7 @@
 
 ### Added
 
+- Add parallel verification of large journals to reduce suggestion latency.
 - Preview and combine small published batches with `recursh sync --compact --dry-run` and `recursh sync --compact`.
 - Automatic sync can compact small batches in a lower-priority background thread while the shell continues recording history.
 - Apply late signed deletions to restored history with `recursh recovery reconcile`.

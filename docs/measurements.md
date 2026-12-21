@@ -59,6 +59,21 @@ All 30 original million-row calls reached the one-second deadline. All 30 indexe
 
 The 100,000-command Zsh navigation trial measured 20.52 ms median query edits and 0.11 ms p95 navigation. Its broad query matches most commands. A bitmap skips rejected rows as fuzzy queries narrow.
 
+### Parallel journal verification
+
+Using the same Linux hook benchmark above, the installed serial build and a prototype with three hashing workers gave these warm medians over ten calls per prefix. Neither build timed out. The fixture uses synthetic local journal rows, with no shared history or imports.
+
+| Executions | Prefix | Serial | Parallel |
+| --- | --- | ---: | ---: |
+| 100,000 | Wide | 25.5 ms | 19.0 ms |
+| 100,000 | Narrow | 21.0 ms | 16.6 ms |
+| 100,000 | Miss | 22.5 ms | 16.0 ms |
+| 1,000,000 | Wide | 213.1 ms | 133.0 ms |
+| 1,000,000 | Narrow | 189.1 ms | 113.5 ms |
+| 1,000,000 | Miss | 197.4 ms | 123.7 ms |
+
+The reader still verifies every committed byte. For journals of at least 8 MiB it overlaps the reads with hashing, using up to three extra threads and four blocks of ciphertext. This trades CPU and memory for latency. Hardware and load differ between trials, so use this paired run for comparison.
+
 ### Indicis 0.0.6
 
 On already indexed history, Recursh streams prefix candidates and can narrow fresh fuzzy queries using one required ASCII word of at least three bytes. Recursh still checks every word, applies scope and metadata filters, and ranks matching executions. Pending rows and unindexed imports use the existing scan. The local encrypted prefix cache still takes precedence.
