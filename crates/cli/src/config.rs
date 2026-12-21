@@ -53,6 +53,7 @@ pub enum Theme {
 #[serde(rename_all = "kebab-case")]
 pub enum ContextLabel {
     #[default]
+    Auto,
     None,
     Host,
     HostAge,

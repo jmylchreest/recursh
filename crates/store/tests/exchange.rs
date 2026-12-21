@@ -328,6 +328,55 @@ fn checkpoint_detects_missing_and_rollback() {
 }
 
 #[test]
+fn late_signed_deletions_only_remove_restored_matches() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Host::new(tmp.path(), "a");
+    let mut c = Host::new(tmp.path(), "fresh");
+    let kit = tmp.path().join("offline");
+    let other = tmp.path().join("other");
+    let backup = tmp.path().join("backup");
+    a.run(Operation::Create(kit.clone())).unwrap();
+    c.run(Operation::Create(other.clone())).unwrap();
+    a.run(Operation::CreateGroup).unwrap();
+    a.record("echo remove");
+    a.record("echo keep");
+    a.run(Operation::Sync).unwrap();
+    a.run(Operation::Backup(backup.clone())).unwrap();
+    c.run(Operation::Restore(kit.clone(), backup)).unwrap();
+    c.record("echo local");
+    let id = a
+        .store
+        .history(&a.id, &a.key)
+        .unwrap()
+        .events()
+        .find(|e| e.command == "echo remove")
+        .unwrap()
+        .id
+        .to_string();
+    a.run(Operation::Purge(id, false)).unwrap();
+    let marker = fs::read_dir(&a.dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|s| s == "purge"))
+        .unwrap();
+    let original = fs::read(&marker).unwrap();
+    assert!(c.run(Operation::Reconcile(other, None)).is_err());
+    let reconcile = || Operation::Reconcile(kit.clone(), None);
+    fs::write(&marker, b"damaged").unwrap();
+    assert!(c.run(reconcile()).is_err());
+    assert_eq!(c.count(false), 3);
+    fs::write(&marker, original).unwrap();
+    c.run(reconcile()).unwrap();
+    assert!(c.store.validate(&c.id).is_err());
+    c.id = c.store.identity().unwrap();
+    c.run(reconcile()).unwrap();
+    let history = c.store.history(&c.id, &c.key).unwrap();
+    assert_eq!(history.len(), 2);
+    assert!(history.events().all(|e| e.command != "echo remove"));
+}
+
+#[test]
 fn local_visibility_and_recovery_honour_deletions() {
     let tmp = tempfile::tempdir().unwrap();
     let mut a = Host::new(tmp.path(), "a");
@@ -580,4 +629,50 @@ fn compact_fails_closed_and_handles_out_of_order_delivery() {
     a.run(Operation::Purge(id, false)).unwrap();
     a.id = a.store.identity().unwrap();
     assert_eq!(b.count(true), 2);
+}
+
+#[test]
+fn interrupted_compaction_keeps_one_view_across_checkpoint_switch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Host::new(tmp.path(), "a");
+    let b = Host::new(tmp.path(), "b");
+    a.run(Operation::CreateGroup).unwrap();
+    b.run(Operation::Join(a.pin())).unwrap();
+    a.run(Operation::Approve(b.pin())).unwrap();
+    b.run(Operation::Sync).unwrap();
+    for cmd in ["echo first", "echo second"] {
+        a.record(cmd);
+        a.run(Operation::Sync).unwrap();
+    }
+    let before = published_files(&a.dir);
+    let mut live =
+        recursh_store::LiveHistory::new(&b.store, &b.id, &b.key, Some(b.dir.clone())).unwrap();
+    let ids = |history: &History| {
+        history
+            .events()
+            .map(|e| e.id.to_string())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let expected = ids(live.history());
+    assert_eq!(expected.len(), 2);
+    a.run(Operation::Compact { dry_run: false }).unwrap();
+    let after = published_files(&a.dir);
+    // Simulate a stop after writing the replacement but before switching the inventory.
+    for (path, bytes) in &before {
+        fs::write(path, bytes).unwrap();
+    }
+    live.refresh().unwrap();
+    assert_eq!(ids(live.history()), expected);
+    assert_eq!(b.count(true), 2);
+    // The new checkpoint is durable but old files have yet to be unlinked.
+    for (path, bytes) in &after {
+        fs::write(path, bytes).unwrap();
+    }
+    live.refresh().unwrap();
+    assert_eq!(ids(live.history()), expected);
+    assert_eq!(b.count(true), 2);
+    assert_eq!(
+        a.run(Operation::Compact { dry_run: false }).unwrap(),
+        "Nothing to compact"
+    );
 }

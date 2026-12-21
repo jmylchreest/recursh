@@ -383,6 +383,7 @@ pub enum Operation {
     Backup(PathBuf),
     Verify(PathBuf, PathBuf),
     Restore(PathBuf, PathBuf),
+    Reconcile(PathBuf, Option<PathBuf>),
 }
 
 impl Store {
@@ -873,6 +874,7 @@ impl Store {
                 | Operation::CheckKey(_)
                 | Operation::Backup(_)
                 | Operation::Restore(..)
+                | Operation::Reconcile(..)
                 | Operation::Verify(..)
                 | Operation::Automatic(_)
         ) || (group.is_none() && matches!(op, Operation::Purge(..)));
@@ -944,6 +946,7 @@ impl Store {
             Operation::Create(path) => s.create(&path),
             Operation::Backup(path) => s.backup(&path),
             Operation::Verify(file, backup) => s.recover(&file, &backup, false),
+            Operation::Reconcile(file, source) => s.reconcile(&file, source.as_deref()),
             Operation::Restore(file, backup) => s.recover(&file, &backup, true),
         }
     }

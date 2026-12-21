@@ -28,7 +28,7 @@ fn concurrent_append_recovery_and_lock() {
     let store = Store::new(dir.path().join("local")).unwrap();
     let (id, key) = store.setup(b"synthetic test").unwrap();
     let id = store.set_active(&id, true).unwrap();
-    let append = |i| store.append(&id, &key, &row(id.writer(), i)).unwrap();
+    let append = |i| store.capture(&id, &key, &row(id.writer(), i)).unwrap();
     thread::scope(|scope| {
         for i in 0..32 {
             let append = &append;
@@ -120,4 +120,51 @@ fn journal_format_guard_accepts_legacy_and_rejects_future_versions() {
     assert!(store.identity().is_err());
     assert!(store.append(&id, &key, &row(id.writer(), 1)).is_err());
     assert!(!root.join("journal").exists());
+}
+
+#[test]
+#[ignore = "sustained synthetic journal contention"]
+fn sustained_capture() {
+    let dir = tempdir().unwrap();
+    let store = Store::new(dir.path().join("local")).unwrap();
+    let (id, key) = store.setup(b"synthetic").unwrap();
+    let id = store.set_active(&id, true).unwrap();
+    let start = std::sync::Barrier::new(32);
+    let mut times = vec![];
+    let mut busy = 0;
+    thread::scope(|scope| {
+        let tasks: Vec<_> = (0..32)
+            .map(|w| {
+                let (store, id, key, start) = (&store, &id, &key, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    (0..32)
+                        .map(|i| {
+                            let t = std::time::Instant::now();
+                            let result = store.capture(id, key, &row(id.writer(), w * 32 + i));
+                            (t.elapsed(), result)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        for task in tasks {
+            for (time, result) in task.join().unwrap() {
+                times.push(time);
+                match result {
+                    Ok(()) => (),
+                    Err(Error::Busy) => busy += 1,
+                    Err(e) => panic!("{e:?}"),
+                }
+            }
+        }
+    });
+    times.sort_unstable();
+    let n = times.len();
+    assert_eq!(store.history(&id, &key).unwrap().len(), n - busy);
+    eprintln!(
+        "{busy}/{n} busy, p95 {:?}, max {:?}",
+        times[n * 95 / 100],
+        times[n - 1]
+    );
 }
