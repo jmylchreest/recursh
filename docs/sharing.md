@@ -35,9 +35,30 @@ New groups publish automatically. The hook tries to flush on the first eligible 
 | `recursh devices exclude NAME` | Hide a peer from local searches. The peer still receives publications. |
 | `recursh devices include NAME` | Show that peer again. |
 
+Each flush groups pending commands into batches of up to 1,024 executions or 320 KiB of JSON before encryption, whichever fills first. A single larger execution travels alone. The last batch goes out with the same flush even if it contains just one command. Existing files stay in place.
+
 A membership change starts a new publication window. Flush any backlog you intend to share with the existing group before approving a new member.
 
 Search includes verified peers by default. Use `--local` for one query or set `RECURSH_SCOPE=local`. Use `--shared` to override that preference. You can select devices by unique label or fingerprint prefix of at least eight characters. Approval and revocation require full fingerprints.
+
+## Compact small publications
+
+Frequent syncs can leave many small files. With automatic sync enabled, the detached publisher checks for compaction after a successful scheduled sync. It starts a lower-priority worker once this writer has at least 128 published files and waits 24 hours between completed scans. There is no separate timer. Manual sync mode skips background compaction.
+
+The worker looks for 128 to 256 eligible batches of at most 16 KiB each in encoded JSON. It prepares encrypted replacements while you continue to search and record commands. It defers if a local reader or publisher is busy at the switch, or if the inventory, membership or recovery recipient has changed. New shared reads can wait briefly during the switch. Commands recorded during compaction remain pending for the next sync.
+
+For a broader manual pass, run the preview on the installation that published the files. Wait for your transport to finish synchronising before applying the plan.
+
+```sh
+recursh sync --compact --dry-run
+recursh sync --compact
+```
+
+The preview checks the current signed inventory and reports how many files could be combined. It leaves published files untouched. The second command recalculates the plan and applies it. Neither command publishes pending local history or changes the automatic sync schedule.
+
+Only batches listed in this writer’s checkpoint with the current membership and matching recovery recipient are eligible. Inputs above 512 executions or 160 KiB of encoded JSON are left alone. Compaction keeps whole input batches together and skips groups that would replace just one file. Run it separately on each writer as needed.
+
+Allow space for temporary encrypted copies in private state and new files in the shared directory. Recursh publishes the replacements, updates the signed checkpoint, then removes the superseded files. A stopped operation can leave extra files. Peers may temporarily report missing history while a transport delivers the changes. Use a transport that propagates deletions to reclaim space on other devices. Compaction does not shrink the local journal or erase copies from transport backups.
 
 ## Missing results
 

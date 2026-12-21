@@ -91,7 +91,8 @@ impl Session<'_> {
         excluded: &HashSet<String>,
     ) -> Result<HashMap<String, HashSet<String>>> {
         let lock = self.store.local_file("checkpoint-lock", true)?;
-        lock.try_lock().map_err(|_| Error::Busy)?;
+        // A concurrent inventory pin or publication must not close an active picker.
+        lock.lock()?;
         let mut sources = HashMap::new();
         for p in &r.members {
             if !excluded.contains(&p.writer)
@@ -108,12 +109,40 @@ impl Session<'_> {
         }
         Ok(sources)
     }
+    // The detached worker can plan from our atomic private pin without taking
+    // either publication lock. Commit checks the live directory again.
+    pub(super) fn pinned_objects(&self, r: &Roster) -> Result<BTreeSet<String>> {
+        let name = format!("{}-{}.checkpoint", r.owner, self.id.writer());
+        let signed: Signed<Inventory> = decode(&read(&self.store.0.join(name))?)?;
+        signed.verify(&self.device.public)?;
+        let inv = signed.body;
+        if inv.owner != r.owner || inv.writer != self.id.writer() || inv.revision != r.revision() {
+            return Err(BAD);
+        }
+        for hash in &inv.objects {
+            super::check_pin(hash)?;
+        }
+        Ok(inv.objects)
+    }
+
+    pub(super) fn published_objects(&self, r: &Roster) -> Result<BTreeSet<String>> {
+        let lock = self.store.local_file("checkpoint-lock", true)?;
+        lock.try_lock().map_err(|_| Error::Busy)?;
+        let Some(inv) = self.inventory(r, &self.device.public)? else {
+            return Ok(BTreeSet::new());
+        };
+        if self.missing(r, &inv)? > 0 {
+            return Err(Error::Exchange("missing previously published batches"));
+        }
+        Ok(inv.objects)
+    }
+
     pub(super) fn checkpoint(
         &self,
         r: &Roster,
         retired: &HashSet<String>,
         new: &[String],
-    ) -> Result<()> {
+    ) -> Result<usize> {
         let lock = self.store.local_file("checkpoint-lock", true)?;
         lock.try_lock().map_err(|_| Error::Busy)?;
         let writer = self.id.writer();
@@ -160,6 +189,7 @@ impl Session<'_> {
         inv.sequence = inv.sequence.checked_add(1).ok_or(BAD)?;
         inv.revision = r.revision();
         inv.issued = now()?;
+        let count = inv.objects.len();
         let bytes = encode(&self.device.sign(inv)?)?;
         if bytes.len() as u64 > super::MAX_OBJECT {
             return Err(super::LIMIT);
@@ -170,6 +200,7 @@ impl Session<'_> {
         temp.as_file().sync_all()?;
         temp.persist(self.dir.join(&name)).map_err(|e| e.error)?;
         File::open(&self.dir)?.sync_all()?;
-        self.store.replace(&name, &bytes)
+        self.store.replace(&name, &bytes)?;
+        Ok(count)
     }
 }

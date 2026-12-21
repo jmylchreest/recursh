@@ -1,8 +1,8 @@
 //! Single-file snapshots. Publish only after the authenticated inventory is complete.
 use super::{
-    BAD, Batch, Error, Event, File, History, Key, LIMIT, MAX_OBJECT, Path, Public, RESTORED, Read,
-    Result, Session, Signed, Store, Write, Zeroizing, batch, decode, digest, encode, fs, kit_read,
-    open, pq, read, regular, seal, unpack,
+    BAD, Batch, BatchLimits, Error, Event, File, History, Key, LIMIT, MAX_OBJECT, Path, Public,
+    RESTORED, Read, Result, Session, Signed, Store, Write, Zeroizing, batch, decode, digest,
+    encode, fs, kit_read, open, pq, read, regular, seal, unpack,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -10,7 +10,10 @@ use tempfile::NamedTempFile;
 
 const BACKUP: &[u8; 8] = b"RSHBAK02";
 const LOCAL: &[u8; 8] = b"RSHLOC02";
-const CHUNK: usize = 4 * 1024 * 1024;
+const BACKUP_LIMITS: BatchLimits = BatchLimits {
+    rows: 16384,
+    bytes: 4 * 1024 * 1024,
+};
 
 #[derive(Default, Serialize, Deserialize, PartialEq)]
 struct Inventory {
@@ -81,20 +84,22 @@ impl Session<'_> {
         &self,
         start: u64,
         end: u64,
-        limit: usize,
+        limits: BatchLimits,
         mut emit: impl FnMut(&[Event]) -> Result<()>,
     ) -> Result<()> {
         let mut rows = Vec::new();
-        let mut size = 0;
+        let mut size = 2; // JSON array brackets
         self.store.visit(self.key, start, end, |event| {
             event.screen()?;
-            size += encode(&event)?.len();
-            rows.push(event);
-            if rows.len() >= limit || size >= CHUNK {
+            let len = encode(&event)?.len();
+            // Never split a command. A large frame can occupy a batch alone.
+            if !rows.is_empty() && (rows.len() >= limits.rows || size + 1 + len > limits.bytes) {
                 emit(&rows)?;
                 rows.clear();
-                size = 0;
+                size = 2;
             }
+            size += usize::from(!rows.is_empty()) + len;
+            rows.push(event);
             Ok(())
         })?;
         if !rows.is_empty() {
@@ -113,7 +118,7 @@ impl Session<'_> {
         let mut inv = Inventory::new(BACKUP);
         let recipients = [self.recovery_recipient()?];
         let mut count = 0;
-        self.chunks(0, self.store.end(self.key)?, 16384, |events| {
+        self.chunks(0, self.store.end(self.key)?, BACKUP_LIMITS, |events| {
             let data = batch(&self.device, "backup-v2".into(), events, &recipients, None)?;
             inv.add(&data)?;
             frame(tmp.as_file_mut(), &data)?;

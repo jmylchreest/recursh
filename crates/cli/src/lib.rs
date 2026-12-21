@@ -109,6 +109,12 @@ enum Action {
     },
     /// Publish encrypted history or check local exchange progress.
     Sync {
+        /// Combine small published batches from this writer without flushing pending history.
+        #[arg(long, conflicts_with_all = ["status", "auto", "manual"])]
+        compact: bool,
+        /// Preview compaction without changing published files.
+        #[arg(long, requires = "compact")]
+        dry_run: bool,
         /// Show the publication mode and local backlog.
         #[arg(long,conflicts_with_all=["auto","manual"])]
         status: bool,
@@ -404,6 +410,11 @@ fn dispatch(action: Action, store: &Store, id: &Identity) -> Result<()> {
     }
     let op = match action {
         Action::Devices { command } => command.map_or(Operation::Devices, Into::into),
+        Action::Sync {
+            compact: true,
+            dry_run,
+            ..
+        } => Operation::Compact { dry_run },
         Action::Sync { status: true, .. } => Operation::Progress,
         Action::Sync { auto: true, .. } => Operation::Automatic(true),
         Action::Sync { manual: true, .. } => Operation::Automatic(false),

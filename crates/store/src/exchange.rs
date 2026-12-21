@@ -3,6 +3,7 @@
 use super::{Error, Event, History, Identity, Key, Result, Store, open, random, seal};
 mod admin;
 mod checkpoint;
+mod compact;
 pub use admin::Summary;
 mod maintenance;
 mod snapshot;
@@ -19,6 +20,18 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use zeroize::Zeroizing;
+
+#[derive(Clone, Copy)]
+struct BatchLimits {
+    rows: usize,
+    bytes: usize,
+}
+
+// Bound the amount a purge or audience change must rewrite per object.
+const SYNC_LIMITS: BatchLimits = BatchLimits {
+    rows: 1024,
+    bytes: 320 * 1024,
+};
 
 const MAX_OBJECT: u64 = 32 * 1024 * 1024;
 const BAD: Error = Error::Exchange("invalid or unauthenticated exchange object");
@@ -328,6 +341,8 @@ struct Group {
     automatic: bool,
     #[serde(default)]
     last_sync: Option<u64>,
+    #[serde(default)]
+    last_compact_scan: Option<u64>,
 }
 #[derive(Serialize, Deserialize)]
 struct Batch {
@@ -363,6 +378,7 @@ pub enum Operation {
     Purge(String, bool),
     CheckKey(PathBuf),
     Sync,
+    Compact { dry_run: bool },
     Create(PathBuf),
     Backup(PathBuf),
     Verify(PathBuf, PathBuf),
@@ -527,6 +543,7 @@ impl Session<'_> {
             offset: self.store.end(self.key)?,
             automatic: self.store.group(self.key)?.is_none_or(|g| g.automatic),
             last_sync: None,
+            last_compact_scan: None,
         })
     }
     fn commit(&self, group: &Group) -> Result<()> {
@@ -594,7 +611,7 @@ impl Session<'_> {
         self.list(Some(&next))
     }
 
-    fn sync(&self, mut group: Group) -> Result<String> {
+    fn sync(&self, mut group: Group, limits: BatchLimits) -> Result<(String, usize)> {
         let roster = Roster::latest(&self.dir, &group.roster.owner, Some(&group.roster))?;
         if !roster.members.contains(&self.device.public) {
             return Err(Error::Exchange("waiting for owner approval"));
@@ -612,7 +629,10 @@ impl Session<'_> {
             // A wider audience must never receive an earlier unpublished backlog.
             group = self.cursor(roster)?;
             self.commit(&group)?;
-            return Ok("Membership updated. Only future executions will be shared.".into());
+            return Ok((
+                "Membership updated. Only future executions will be shared.".into(),
+                0,
+            ));
         }
         group.roster = roster.clone();
         group.last_sync = Some(now()?);
@@ -631,7 +651,7 @@ impl Session<'_> {
         };
         let mut published = vec![];
         let mut count = 0;
-        self.chunks(group.offset, end, 12, |chunk| {
+        self.chunks(group.offset, end, limits, |chunk| {
             count += chunk.len();
             let data = batch(
                 &self.device,
@@ -650,20 +670,26 @@ impl Session<'_> {
             )?;
             Ok(())
         })?;
-        self.checkpoint(&roster, &HashSet::new(), &published)?;
+        let objects = self.checkpoint(&roster, &HashSet::new(), &published)?;
         group.offset = end;
         self.commit(&group)?;
         if count == 0 {
-            return Ok("No new local executions".into());
+            return Ok(("No new local executions".into(), objects));
         }
-        Ok(format!(
-            "Published {} executions for {} devices",
-            count,
-            recipients.len()
+        Ok((
+            format!(
+                "Published {} executions for {} devices",
+                count,
+                recipients.len()
+            ),
+            objects,
         ))
     }
 
     pub(super) fn include(&self, history: &mut History, previous: &mut SharedView) -> Result<bool> {
+        // Keep a local reader on one inventory through its last batch read.
+        let view = self.store.local_file("compaction-view", true)?;
+        view.lock_shared()?;
         let group = self.store.group(self.key)?.ok_or(MISSING)?;
         let roster = Roster::latest(&self.dir, &group.roster.owner, Some(&group.roster))?;
         if !roster.active(&self.device.public) {
@@ -886,7 +912,11 @@ impl Store {
             Operation::Tick => {
                 let g = group.ok_or(MISSING)?;
                 if g.due()? {
-                    s.sync(g)
+                    let last_scan = g.last_compact_scan;
+                    let (message, objects) = s.sync(g, SYNC_LIMITS)?;
+                    drop(lock);
+                    s.background_compaction(objects, last_scan);
+                    Ok(message)
                 } else {
                     Ok(String::new())
                 }
@@ -909,7 +939,8 @@ impl Store {
             }
             Operation::Join(owner) => s.invite(&owner, group.as_ref()),
             Operation::Approve(pin) => s.pair(&pin, &group.ok_or(MISSING)?),
-            Operation::Sync => s.sync(group.ok_or(MISSING)?),
+            Operation::Compact { dry_run } => s.compact(&group.ok_or(MISSING)?, dry_run),
+            Operation::Sync => Ok(s.sync(group.ok_or(MISSING)?, SYNC_LIMITS)?.0),
             Operation::Create(path) => s.create(&path),
             Operation::Backup(path) => s.backup(&path),
             Operation::Verify(file, backup) => s.recover(&file, &backup, false),
@@ -1024,3 +1055,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod benchmark;

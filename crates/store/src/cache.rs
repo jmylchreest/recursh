@@ -213,7 +213,7 @@ impl Store {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use crate::{LiveHistory, Result, Store, identifier, seal};
     use recursh_core::Event;
     use std::{
@@ -246,14 +246,20 @@ mod tests {
         Ok(())
     }
 
-    fn populate(store: &Store, id: &crate::Identity, key: &crate::Key, count: i64) -> Result<()> {
+    pub fn populate(
+        store: &Store,
+        id: &crate::Identity,
+        key: &crate::Key,
+        count: i64,
+        padding: &str,
+    ) -> Result<()> {
         let mut file = BufWriter::new(store.local_file("journal", true)?);
         let mut pos = 0u64;
         for i in 0..count {
             let event = Event {
                 writer: id.writer().into(),
                 id: identifier()?,
-                command: format!("echo synthetic {}", i % 10000),
+                command: format!("echo synthetic {}{padding}", i % 10000),
                 host: "test".into(),
                 session: "test".into(),
                 shell: "zsh".into(),
@@ -300,7 +306,7 @@ mod tests {
                 .ok_or("no keyring pipe")?
                 .write_all(&*key)?;
             assert!(add.wait()?.success());
-            populate(&store, &id, &key, count)?;
+            populate(&store, &id, &key, count, "")?;
             let invoke = |args: &[&str]| {
                 let mut cmd = Command::new(&bin);
                 cmd.env_clear()
@@ -366,7 +372,7 @@ mod tests {
         let store = Store::new(tmp.path().join("state"))?;
         let (id, key) = store.reserve()?;
         store.finish(&id, Some(&key))?;
-        populate(&store, &id, &key, 1_000_000)?;
+        populate(&store, &id, &key, 1_000_000, "")?;
         for mode in ["build", "reopen"] {
             let start = Instant::now();
             let view =

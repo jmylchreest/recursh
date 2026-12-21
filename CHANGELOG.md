@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- Preview and combine small published batches with `recursh sync --compact --dry-run` and `recursh sync --compact`.
+- Automatic sync can compact small batches in a lower-priority background thread while the shell continues recording history.
+
+### Changed
+
+- Group pending commands by encoded size and count during sync. Large backlogs produce fewer files, and small updates still flush immediately.
+
 ## [0.0.4] - 2026-12-21
 
 ### Added
