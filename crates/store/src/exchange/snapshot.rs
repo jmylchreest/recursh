@@ -137,6 +137,51 @@ impl Session<'_> {
             "Backed up {count} local executions ({chunks} chunks, {size} bytes)"
         ))
     }
+    pub(super) fn reconcile(&self, file: &Path, source: Option<&Path>) -> Result<String> {
+        let kit = kit_read(file)?;
+        if source.is_some_and(|p| !p.is_dir()) {
+            return Err(Error::Exchange("expected an exchange directory"));
+        }
+        let deletions = self.recovery_deletions(source.unwrap_or(file), &kit.device)?;
+        let dest = self.store.0.join("restored");
+        let mut tmp = NamedTempFile::new_in(&self.store.0)?;
+        tmp.write_all(LOCAL)?;
+        let mut inv = Inventory::new(LOCAL);
+        let mut removed = 0;
+        self.store.restored_chunks(self.key, |mut events| {
+            if events.iter().any(|e| e.writer != kit.device.writer) {
+                return Err(Error::Exchange(
+                    "recovery key belongs to a different writer",
+                ));
+            }
+            let count = events.len();
+            events.retain(|e| !deletions.contains(&e.id));
+            removed += count - events.len();
+            if !events.is_empty() {
+                let raw = Zeroizing::new(encode(&events)?);
+                let data = seal(self.key, LOCAL, &raw)?;
+                inv.add(&data)?;
+                frame(tmp.as_file_mut(), &data)?;
+            }
+            Ok(())
+        })?;
+        if removed == 0 {
+            return Ok("No restored executions to remove".into());
+        }
+        tmp.write_all(&[0; 4])?;
+        tmp.write_all(&seal(self.key, b"restored-inventory-v2", &encode(&inv)?)?)?;
+        tmp.as_file().sync_all()?;
+        // Invalidate existing views before the replacement becomes readable.
+        let _guard = self.store.exclusive()?;
+        self.store.validate(self.id)?;
+        let mut next = self.id.clone();
+        next.generation = next.generation.checked_add(1).ok_or(BAD)?;
+        self.store.save(&next)?;
+        tmp.persist(dest).map_err(|e| e.error)?;
+        File::open(&self.store.0)?.sync_all()?;
+        Ok(format!("Removed {removed} restored executions"))
+    }
+
     pub(super) fn recover(&self, file: &Path, backup: &Path, restore: bool) -> Result<String> {
         let kit = kit_read(file)?;
         let secret = kit.secret.parse::<pq::Identity>().map_err(|_| BAD)?;
@@ -248,21 +293,30 @@ fn recover_source(
 }
 impl Store {
     pub(crate) fn restored(&self, key: &Key, history: &mut History) -> Result<()> {
-        let path = self.0.join("restored");
-        let mut add = |domain: &[u8], data: &[u8]| -> Result<()> {
-            for event in decode::<Vec<Event>>(&open(key, domain, data)?)? {
+        if !self.0.join("restored").try_exists()? {
+            return Ok(());
+        }
+        self.restored_chunks(key, |events| {
+            for event in events {
                 history.insert(event)?;
             }
             Ok(())
-        };
-        if path.try_exists()?
-            && !stream(
-                &path,
-                LOCAL,
-                |data| add(LOCAL, data),
-                |data| decode(&open(key, b"restored-inventory-v2", data)?),
-            )?
-        {
+        })
+    }
+
+    fn restored_chunks(
+        &self,
+        key: &Key,
+        mut emit: impl FnMut(Vec<Event>) -> Result<()>,
+    ) -> Result<()> {
+        let path = self.0.join("restored");
+        let mut add = |domain: &[u8], data: &[u8]| emit(decode(&open(key, domain, data)?)?);
+        if !stream(
+            &path,
+            LOCAL,
+            |data| add(LOCAL, data),
+            |data| decode(&open(key, b"restored-inventory-v2", data)?),
+        )? {
             add(RESTORED, &read(&path)?)?;
         }
         Ok(())

@@ -328,6 +328,55 @@ fn checkpoint_detects_missing_and_rollback() {
 }
 
 #[test]
+fn late_signed_deletions_only_remove_restored_matches() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Host::new(tmp.path(), "a");
+    let mut c = Host::new(tmp.path(), "fresh");
+    let kit = tmp.path().join("offline");
+    let other = tmp.path().join("other");
+    let backup = tmp.path().join("backup");
+    a.run(Operation::Create(kit.clone())).unwrap();
+    c.run(Operation::Create(other.clone())).unwrap();
+    a.run(Operation::CreateGroup).unwrap();
+    a.record("echo remove");
+    a.record("echo keep");
+    a.run(Operation::Sync).unwrap();
+    a.run(Operation::Backup(backup.clone())).unwrap();
+    c.run(Operation::Restore(kit.clone(), backup)).unwrap();
+    c.record("echo local");
+    let id = a
+        .store
+        .history(&a.id, &a.key)
+        .unwrap()
+        .events()
+        .find(|e| e.command == "echo remove")
+        .unwrap()
+        .id
+        .to_string();
+    a.run(Operation::Purge(id, false)).unwrap();
+    let marker = fs::read_dir(&a.dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|s| s == "purge"))
+        .unwrap();
+    let original = fs::read(&marker).unwrap();
+    assert!(c.run(Operation::Reconcile(other, None)).is_err());
+    let reconcile = || Operation::Reconcile(kit.clone(), None);
+    fs::write(&marker, b"damaged").unwrap();
+    assert!(c.run(reconcile()).is_err());
+    assert_eq!(c.count(false), 3);
+    fs::write(&marker, original).unwrap();
+    c.run(reconcile()).unwrap();
+    assert!(c.store.validate(&c.id).is_err());
+    c.id = c.store.identity().unwrap();
+    c.run(reconcile()).unwrap();
+    let history = c.store.history(&c.id, &c.key).unwrap();
+    assert_eq!(history.len(), 2);
+    assert!(history.events().all(|e| e.command != "echo remove"));
+}
+
+#[test]
 fn local_visibility_and_recovery_honour_deletions() {
     let tmp = tempfile::tempdir().unwrap();
     let mut a = Host::new(tmp.path(), "a");
