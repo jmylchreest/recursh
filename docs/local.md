@@ -16,7 +16,13 @@ Ctrl-R searches the full history in scope and shows up to 10,000 matches. Each e
 
 Search applies filters before selecting the newest occurrence of each command. Use `--all` for repeats. History always includes repeats. Stats counts executions by exact command.
 
-The standalone picker prints your selection. In the shell widget, Right Arrow or Enter puts the selection on the command line with the cursor at the end. Use your usual shell editing keys. For a multiline command, press Enter at the confirmation prompt. Ctrl-U clears the query. Press Ctrl-R again for an older match or Ctrl-S for a newer one. Ctrl-P moves up and Ctrl-N moves down. Ctrl-O switches between local and shared history. Ctrl-D toggles repeats. Escape, Ctrl-C and Ctrl-G cancel.
+The standalone picker prints your selection. In the shell widget, Right Arrow or Enter puts the selection on the command line with the cursor at the end. Use your usual shell editing keys. For a multiline command, press Enter at the confirmation prompt. Ctrl-U clears the query. Press Ctrl-R again for an older match or Ctrl-S for a newer one. Ctrl-P moves up and Ctrl-N moves down. Ctrl-D toggles repeats. Escape, Ctrl-C and Ctrl-G cancel.
+
+Press Ctrl-O to choose a scope. Type part of a hostname to narrow the list, use the arrows to highlight a match and press Enter to apply it. Escape returns to the unchanged query. Type `@` to list only hosts. A host selection such as `@laptop` filters by the exact recorded hostname before duplicate commands are removed.
+
+- `global` includes local history and available verified peers. On an unpaired machine it returns the same records as `local`.
+- `local` includes this installation and its restored and imported history. It can contain multiple hostnames.
+- The host list uses the current scope, including hosts outside the visible results. Choose `global` or `local` to clear the picker’s host filter. Existing query filters and `--host` still apply.
 
 The picker checks for new commits every 200 ms. Local updates add new records to the open index. A change in the shared directory triggers a full verification and reload. Locking or purging invalidates an open view. Printed results are snapshots.
 
@@ -57,7 +63,7 @@ Global search includes eligible peers after pairing. Use `--local` or `--shared`
 
 Compact shows one match above the query. Tab expands the list with the newest match closest to the prompt. Set `position = "below"` to put the prompt first. Use `style = "inline"` for a single line.
 
-The prompt accepts literal text, `{host}` and `{scope}`. The selected host takes up to 12 columns and defaults to `recursh` when unknown. For a fixed prefix, try `prompt = "(recursh): "` and `context = "host-age"`. This puts the host and age on the right when space permits in compact and inline views.
+The prompt accepts literal text, `{host}` and `{scope}`. The picker prefixes the active scope if you omit `{scope}`. The selected host takes up to 12 columns and defaults to `recursh` when unknown. For a fixed label after the scope, try `prompt = "(recursh): "` and `context = "host-age"`. This puts the host and age on the right when space permits in compact and inline views.
 
 The default theme uses terminal colours with bold selection and dim details. Aurora briefly lights the input on edits and live updates. Ambient keeps a gentle shimmer running. Off keeps static colours. Plain disables the effect. Terminals without advertised true colour and sessions with `NO_COLOR` use plain input.
 

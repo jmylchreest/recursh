@@ -416,14 +416,16 @@ fn read_key(action: &Action, id: &Identity) -> Result<Key> {
 fn read_history(action: Action, store: &Store, id: &Identity) -> Result<()> {
     let mut out = io::stdout();
     let key = read_key(&action, id)?;
-    let shared = match &action {
-        Action::Recap(opts) => opts.scope.global()? && store.enrolled(id, &key)?,
+    let global = match &action {
+        Action::Recap(opts) => opts.scope.global()?,
         Action::Audit { shared, .. } => *shared,
         Action::Search { view, .. } | Action::History { view } | Action::Stats { view, .. } => {
-            view.scope.global()? && store.enrolled(id, &key)?
+            view.scope.global()?
         }
-        _ => Scope::default().global()? && store.enrolled(id, &key)?,
+        _ => Scope::default().global()?,
     };
+    // Global is a search preference even when no peer exchange exists yet.
+    let shared = global && (matches!(action, Action::Audit { .. }) || store.enrolled(id, &key)?);
     let dir = shared.then(|| Root::Data.resolve()).transpose()?;
     let mut live =
         recursh_store::LiveHistory::cached(store, id, &key, dir, Root::Cache.resolve().ok())?;
@@ -477,9 +479,9 @@ fn read_history(action: Action, store: &Store, id: &Identity) -> Result<()> {
     };
     view.prepare(store, id, &key)?;
     if interactive {
-        view.scope.shared = shared;
+        view.scope.shared = global;
         ensure!(query.len() <= 4096, "initial query too long");
-        if let Some(selection) = picker::pick(&mut live, &view, query, all, widget, || {
+        if let Some(selection) = picker::pick(&mut live, view, query, all, widget, || {
             if store.enrolled(id, &key)? {
                 Ok(Some(Root::Data.resolve()?))
             } else {
