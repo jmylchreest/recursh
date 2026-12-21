@@ -143,17 +143,10 @@ mod tests {
         time::Instant,
     };
 
-    // Bulk setup isolates search from per-command fsync. Durable capture is measured in tests/scale.rs.
-    #[test]
-    #[ignore = "million-row synthetic search benchmark"]
-    fn million_rows() -> Result<()> {
-        let tmp = tempfile::tempdir()?;
-        let store = Store::new(tmp.path().join("state"))?;
-        let (id, key) = store.reserve()?;
-        store.finish(&id, Some(&key))?;
+    fn populate(store: &Store, id: &crate::Identity, key: &crate::Key, count: i64) -> Result<()> {
         let mut file = BufWriter::new(store.local_file("journal", true)?);
         let mut pos = 0u64;
-        for i in 0..1_000_000i64 {
+        for i in 0..count {
             let event = Event {
                 writer: id.writer().into(),
                 id: identifier()?,
@@ -171,7 +164,7 @@ mod tests {
                 exit: 0,
             };
             let raw = serde_json::to_vec(&event).map_err(|_| crate::Error::Invalid)?;
-            let frame = seal(&key, &pos.to_le_bytes(), &raw)?;
+            let frame = seal(key, &pos.to_le_bytes(), &raw)?;
             let size = u32::try_from(frame.len()).map_err(|_| crate::Error::Invalid)?;
             file.write_all(&size.to_le_bytes())?;
             file.write_all(&frame)?;
@@ -179,7 +172,98 @@ mod tests {
         }
         file.flush()?;
         file.get_ref().sync_all()?;
-        store.commit(&key, pos)?;
+        store.commit(key, pos)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run under keyctl session with RECURSH_BENCH_BIN"]
+    fn suggestion_latency() -> std::result::Result<(), Box<dyn std::error::Error>> {
+        use std::process::{Command, Stdio};
+        let bin = std::env::var("RECURSH_BENCH_BIN")?;
+        for count in [10_000, 100_000, 1_000_000] {
+            let tmp = tempfile::tempdir()?;
+            let root = tmp.path();
+            let store = Store::new(root.join("recursh"))?;
+            let (id, key) = store.setup(b"synthetic benchmark")?;
+            store.set_active(&id, true)?;
+            let mut add = Command::new("/usr/bin/keyctl")
+                .args(["padd", "user", &id.account(), "@s"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()?;
+            add.stdin
+                .take()
+                .ok_or("no keyring pipe")?
+                .write_all(&*key)?;
+            assert!(add.wait()?.success());
+            populate(&store, &id, &key, count)?;
+            let invoke = |args: &[&str]| {
+                let mut cmd = Command::new(&bin);
+                cmd.env_clear()
+                    .env("HOME", root)
+                    .env("XDG_STATE_HOME", root)
+                    .args(args);
+                cmd
+            };
+            let first = Instant::now();
+            assert!(
+                invoke(&["history", "--limit", "1"])
+                    .output()?
+                    .status
+                    .success()
+            );
+            writeln!(
+                std::io::stdout(),
+                "{count} cold history {:?}",
+                first.elapsed()
+            )?;
+            for prefix in ["echo syn", "echo synthetic 999", "missing"] {
+                let mut times = Vec::new();
+                let mut failures = 0;
+                for _ in 0..10 {
+                    let start = Instant::now();
+                    let mut proc = invoke(&["__hook", "suggest"])
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::piped())
+                        .spawn()?;
+                    proc.stdin
+                        .take()
+                        .ok_or("no pipe")?
+                        .write_all(prefix.as_bytes())?;
+                    let result = proc.wait_with_output()?;
+                    times.push(start.elapsed());
+                    if result.status.code() == Some(124) {
+                        failures += 1;
+                        continue;
+                    }
+                    assert!(result.status.success());
+                    assert_eq!(
+                        result.stdout.starts_with(prefix.as_bytes()),
+                        prefix != "missing"
+                    );
+                }
+                times.sort_unstable();
+                writeln!(
+                    std::io::stdout(),
+                    "{count} {prefix} p50 {:?} max {:?} timeouts {failures}",
+                    times[4],
+                    times[9]
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    // Bulk setup isolates search from per-command fsync. Durable capture is measured in tests/scale.rs.
+    #[test]
+    #[ignore = "million-row synthetic search benchmark"]
+    fn million_rows() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let store = Store::new(tmp.path().join("state"))?;
+        let (id, key) = store.reserve()?;
+        store.finish(&id, Some(&key))?;
+        populate(&store, &id, &key, 1_000_000)?;
         for mode in ["build", "reopen"] {
             let start = Instant::now();
             let view =
