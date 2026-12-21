@@ -164,51 +164,118 @@ impl Store {
         if end == 0 {
             return Ok(());
         }
-        let mut source = BufReader::new(self.local_file("journal", false)?);
+        let mut source = BufReader::with_capacity(128 * 1024, self.local_file("journal", false)?);
         let mut pos = 0;
-        let mut ciphertext = Vec::new();
-        let mut frames = Vec::new();
-        while pos < end {
-            let start = pos;
-            frames.clear();
-            ciphertext.clear();
-            let mut hash = Sha256::new();
-            hash.update(b"recursh-timeline-v4");
-            hash.update(id.writer());
-            hash.update(start.to_le_bytes());
-            while pos < end && frames.len() < 4096 && pos - start < 2 * 1024 * 1024 {
-                let mut size = [0; 4];
-                source.read_exact(&mut size)?;
-                let len = u32::from_le_bytes(size) as usize;
-                if len > MAX_FRAME || len as u64 + 4 > end - pos {
-                    return Err(Error::Invalid);
+        let mut consume =
+            |block: &JournalBlock| visit(block.start, &block.aad, &|| block.decode(id, key));
+        // Keep authentication on every hit. Overlap hashing with reads for large
+        // journals, but bound both the worker count and the in-flight ciphertext.
+        std::thread::scope(|scope| {
+            let mut lanes = std::collections::VecDeque::new();
+            if end >= 8 * 1024 * 1024 {
+                let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+                for _ in 0..cpus.saturating_sub(1).min(3) {
+                    let (send, jobs) = std::sync::mpsc::sync_channel::<JournalBlock>(1);
+                    let (results, receive) = std::sync::mpsc::sync_channel(1);
+                    if std::thread::Builder::new()
+                        .spawn_scoped(scope, move || {
+                            for mut block in jobs {
+                                block.authenticate_source(id);
+                                if results.send(block).is_err() {
+                                    break;
+                                }
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                    lanes.push_back((send, receive, false));
                 }
-                ciphertext.extend_from_slice(&size);
-                let from = ciphertext.len();
-                ciphertext.resize(from + len, 0);
-                source.read_exact(&mut ciphertext[from..])?;
-                frames.push((pos, from..from + len));
-                pos += 4 + len as u64;
             }
-            hash.update(&ciphertext);
-            let aad = hash.finalize();
-            visit(start, &aad, &|| {
-                let mut events = Vec::with_capacity(frames.len());
-                for (offset, frame) in &frames {
-                    let raw = open(key, &offset.to_le_bytes(), &ciphertext[frame.clone()])?;
-                    if raw.first() == Some(&0) {
-                        continue;
+            let mut block = JournalBlock::default();
+            // Drain results in submission order even if another worker finishes first.
+            while pos < end {
+                pos = block.read(&mut source, pos, end)?;
+                if let Some((send, receive, busy)) = lanes.pop_front() {
+                    let next = if busy {
+                        receive.recv().map_err(|_| Error::Invalid)?
+                    } else {
+                        JournalBlock::default()
+                    };
+                    send.send(block).map_err(|_| Error::Invalid)?;
+                    lanes.push_back((send, receive, true));
+                    if busy {
+                        consume(&next)?;
                     }
-                    let event: Event = serde_json::from_slice(&raw).map_err(|_| Error::Invalid)?;
-                    if event.writer != id.writer() {
-                        return Err(Error::Invalid);
-                    }
-                    events.push(event);
+                    block = next;
+                } else {
+                    block.authenticate_source(id);
+                    consume(&block)?;
                 }
-                Ok(events)
-            })?;
+            }
+            for (_, receive, busy) in lanes {
+                if busy {
+                    consume(&receive.recv().map_err(|_| Error::Invalid)?)?;
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+#[derive(Default)]
+struct JournalBlock {
+    start: u64,
+    ciphertext: Vec<u8>,
+    frames: Vec<(u64, std::ops::Range<usize>)>,
+    aad: [u8; 32],
+}
+
+impl JournalBlock {
+    fn read(&mut self, source: &mut impl Read, mut pos: u64, end: u64) -> Result<u64> {
+        self.start = pos;
+        self.frames.clear();
+        self.ciphertext.clear();
+        while pos < end && self.frames.len() < 4096 && pos - self.start < 2 * 1024 * 1024 {
+            let mut size = [0; 4];
+            source.read_exact(&mut size)?;
+            let len = u32::from_le_bytes(size) as usize;
+            if len > MAX_FRAME || len as u64 + 4 > end - pos {
+                return Err(Error::Invalid);
+            }
+            self.ciphertext.extend_from_slice(&size);
+            let from = self.ciphertext.len();
+            self.ciphertext.resize(from + len, 0);
+            source.read_exact(&mut self.ciphertext[from..])?;
+            self.frames.push((pos, from..from + len));
+            pos += 4 + len as u64;
         }
-        Ok(())
+        Ok(pos)
+    }
+    fn authenticate_source(&mut self, id: &Identity) {
+        self.aad = Sha256::new()
+            .chain_update(b"recursh-timeline-v4")
+            .chain_update(id.writer())
+            .chain_update(self.start.to_le_bytes())
+            .chain_update(&self.ciphertext)
+            .finalize()
+            .into();
+    }
+    fn decode(&self, id: &Identity, key: &Key) -> Result<Vec<Event>> {
+        let mut events = Vec::with_capacity(self.frames.len());
+        for (offset, frame) in &self.frames {
+            let raw = open(key, &offset.to_le_bytes(), &self.ciphertext[frame.clone()])?;
+            if raw.first() == Some(&0) {
+                continue;
+            }
+            let event: Event = serde_json::from_slice(&raw).map_err(|_| Error::Invalid)?;
+            if event.writer != id.writer() {
+                return Err(Error::Invalid);
+            }
+            events.push(event);
+        }
+        Ok(events)
     }
 }
 
@@ -282,6 +349,31 @@ pub mod tests {
         file.flush()?;
         file.get_ref().sync_all()?;
         store.commit(key, pos)
+    }
+
+    #[test]
+    fn large_journal_preserves_order_and_rejects_corruption() -> Result<()> {
+        use std::io::{Seek, SeekFrom};
+        let tmp = tempfile::tempdir()?;
+        let store = Store::new(tmp.path().join("state"))?;
+        let (id, key) = store.reserve()?;
+        store.finish(&id, Some(&key))?;
+        populate(&store, &id, &key, 4097, &"x".repeat(2304))?;
+        let end = store.end(&key)?;
+        assert!(end > 8 * 1024 * 1024);
+        let mut times = Vec::new();
+        store.journal_blocks(&id, &key, end, |_, _, decode| {
+            times.extend(decode()?.iter().map(|e| e.start_us));
+            Ok(())
+        })?;
+        assert!(times.into_iter().eq(0..4097));
+        let lookup = || store.visit_prefix(&id, &key, tmp.path(), "missing", |_, _| unreachable!());
+        assert!(lookup()?);
+        let mut file = store.local_file("journal", true)?;
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(&u32::MAX.to_le_bytes())?;
+        assert!(lookup().is_err());
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]
