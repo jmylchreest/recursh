@@ -220,7 +220,7 @@ fn purge_preserves_cursor_and_rejects_replayed_history() {
         .next()
         .unwrap()
         .id
-        .clone();
+        .to_owned();
     a.record("retain");
     a.run(Operation::Sync).unwrap();
     let path = fs::read_dir(&a.dir)
@@ -256,11 +256,11 @@ fn live_history_tracks_peer_publication_and_local_commits() {
     assert!(!live.refresh().unwrap());
     b.record("local");
     assert!(live.refresh().unwrap());
-    assert_eq!(live.history().events().len(), 1);
+    assert_eq!(live.history().len(), 1);
     a.record("remote");
     a.run(Operation::Sync).unwrap();
     assert!(live.refresh().unwrap());
-    assert_eq!(live.history().events().len(), 2);
+    assert_eq!(live.history().len(), 2);
     assert!(!live.refresh().unwrap());
     b.store.set_active(&b.id, false).unwrap();
     assert!(live.refresh().is_err());
@@ -343,7 +343,7 @@ fn local_visibility_and_recovery_honour_deletions() {
         .next()
         .unwrap()
         .id
-        .clone();
+        .to_owned();
     a.run(Operation::Purge(id, false)).unwrap();
     a.id = a.store.identity().unwrap();
     assert_eq!(a.count(false), 0);

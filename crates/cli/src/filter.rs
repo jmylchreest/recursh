@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use clap::Args;
-use recursh_core::{Event, History};
+use recursh_core::{EventRef, History};
 use std::{
     env,
     path::{Path, PathBuf},
@@ -120,23 +120,21 @@ impl Filters {
     }
 }
 impl super::View {
-    pub fn matches(&self, e: &Event, q: &Query) -> bool {
+    pub fn matches(&self, e: &EventRef<'_>, q: &Query) -> bool {
         let f = &self.filters;
-        let path = Path::new(&e.logical);
+        let path = Path::new(e.logical);
         self.eligible(e)
             && (!f.project
                 || f.worktrees.iter().any(|root| {
                     path.starts_with(root)
-                        || e.physical
-                            .as_deref()
-                            .is_some_and(|p| Path::new(p).starts_with(root))
+                        || e.physical.is_some_and(|p| Path::new(p).starts_with(root))
                 }))
             && (!f.failed || e.exit > 0)
-            && f.writer.as_ref().is_none_or(|w| &e.writer == w)
-            && f.session_id.as_ref().is_none_or(|s| &e.session == s)
-            && q.cwd.as_ref().is_none_or(|cwd| {
-                path == cwd || e.physical.as_deref().is_some_and(|p| Path::new(p) == cwd)
-            })
+            && f.writer.as_ref().is_none_or(|w| e.writer == w)
+            && f.session_id.as_ref().is_none_or(|s| e.session == s)
+            && q.cwd
+                .as_ref()
+                .is_none_or(|cwd| path == cwd || e.physical.is_some_and(|p| Path::new(p) == cwd))
             && q.project.as_ref().is_none_or(|root| {
                 if root.is_absolute() {
                     path.starts_with(root)
@@ -145,7 +143,7 @@ impl super::View {
                         .any(|p| p.file_name() == Some(root.as_os_str()))
                 }
             })
-            && q.host.as_ref().is_none_or(|h| &e.host == h)
+            && q.host.as_ref().is_none_or(|h| e.host == h)
             && q.exit.is_none_or(|exit| e.exit == exit)
             && q.since.is_none_or(|since| e.start_us >= since)
             && q.duration.is_none_or(|(greater, n)| {
@@ -157,9 +155,27 @@ impl super::View {
             })
             && !q.exclude.iter().any(|term| e.command.contains(term))
     }
-    pub fn results<'a>(&self, h: &'a History, text: &str, all: bool) -> Result<Vec<&'a Event>> {
+    pub fn results<'a>(&self, h: &'a History, text: &str, all: bool) -> Result<Vec<EventRef<'a>>> {
         let q = self.filters.parse(text)?;
-        Ok(h.recent(&q.text, self.limit as usize, !all, |e| self.matches(e, &q))?)
+        let f = &self.filters;
+        let filtered = self.success
+            || self.host.is_some()
+            || f.project
+            || f.failed
+            || f.writer.is_some()
+            || f.session_id.is_some()
+            || q.host.is_some()
+            || q.cwd.is_some()
+            || q.project.is_some()
+            || q.exit.is_some()
+            || q.since.is_some()
+            || q.duration.is_some()
+            || !q.exclude.is_empty();
+        if filtered {
+            Ok(h.recent(&q.text, self.limit as usize, !all, |e| self.matches(e, &q))?)
+        } else {
+            Ok(h.search(&q.text, self.limit as usize, !all)?)
+        }
     }
     pub fn prepare(
         &mut self,

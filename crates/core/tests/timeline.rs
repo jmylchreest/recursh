@@ -47,16 +47,13 @@ fn cached_timeline() {
         let events: Vec<_> = (first..count.min(first + 4096))
             .map(|i| event(i, interleaved))
             .collect();
-        let bytes = History::default()
-            .block(events.clone(), None)
-            .unwrap()
-            .unwrap();
+        let bytes = History::default().block(&events).unwrap().unwrap();
         let start = Instant::now();
-        history.block(events, Some(&bytes)).unwrap();
+        assert!(history.reopen(&events[0].writer, &bytes).unwrap());
         open += start.elapsed();
     }
     let start = Instant::now();
-    let first = history.recent("", 10000, true, |_| true).unwrap();
+    let first = history.search("", 10000, true).unwrap();
     let elapsed = start.elapsed();
     println!(
         "rows={count} interleaved={interleaved} open_us={} first_us={} total_us={} hits={}",
@@ -78,9 +75,12 @@ fn cached_timeline() {
         let mut times = Vec::new();
         for pass in 0..11 {
             let start = Instant::now();
-            let hits = history
-                .recent(query, limit, distinct, |e| !failed || e.exit != 0)
-                .unwrap();
+            let hits = if failed {
+                history.recent(query, limit, distinct, |e| e.exit != 0)
+            } else {
+                history.search(query, limit, distinct)
+            }
+            .unwrap();
             times.push(start.elapsed());
             if pass == 0 {
                 for hit in &hits {

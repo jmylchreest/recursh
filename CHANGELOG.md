@@ -4,6 +4,7 @@
 
 ### Changed
 
+- Rebuild old search cache blocks in place using a compact binary format. Search reads execution details as needed.
 - Search independent history blocks together with Indicis 0.0.2 to speed up queries across devices.
 
 ### Added

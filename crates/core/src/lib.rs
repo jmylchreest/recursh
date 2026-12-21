@@ -1,5 +1,9 @@
 //! Shell execution records and the local Indicis search view.
+mod packed;
 pub mod paths;
+mod rows;
+use packed::Packed;
+use zeroize::Zeroizing;
 
 use indicis::{
     Order, Record, Request, Segment, Segments,
@@ -9,18 +13,21 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, sync::OnceLock};
 
-#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Event {
-    pub writer: String,
-    pub id: String,
-    pub command: String,
-    pub host: String,
-    pub session: String,
-    pub shell: String,
-    pub version: String,
-    pub executable: String,
-    pub logical: String,
-    pub physical: Option<String>,
+pub type Event = Execution<String>;
+pub type EventRef<'a> = Execution<&'a str>;
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Execution<S> {
+    pub writer: S,
+    pub id: S,
+    pub command: S,
+    pub host: S,
+    pub session: S,
+    pub shell: S,
+    pub version: S,
+    pub executable: S,
+    pub logical: S,
+    pub physical: Option<S>,
     pub start_us: i64,
     pub duration_us: u64,
     pub exit: i32,
@@ -51,6 +58,31 @@ impl Provider for Rules {
 }
 
 impl Event {
+    #[must_use]
+    pub fn view(&self) -> EventRef<'_> {
+        EventRef {
+            writer: &self.writer,
+            id: &self.id,
+            command: &self.command,
+            host: &self.host,
+            session: &self.session,
+            shell: &self.shell,
+            version: &self.version,
+            executable: &self.executable,
+            logical: &self.logical,
+            physical: self.physical.as_deref(),
+            start_us: self.start_us,
+            duration_us: self.duration_us,
+            exit: self.exit,
+        }
+    }
+    /// # Errors
+    /// Rejects private commands and any field that does not pass screening.
+    pub fn screen(&self) -> Result<(), Error> {
+        self.view().screen()
+    }
+}
+impl EventRef<'_> {
     /// # Errors
     /// Rejects private commands and any field that does not pass screening.
     pub fn screen(&self) -> Result<(), Error> {
@@ -58,19 +90,16 @@ impl Event {
             return Err(Error::Private);
         }
         for (field, value) in [
-            (Field::Command, self.command.as_str()),
-            (Field::Directory, &self.logical),
-            (
-                Field::Directory,
-                self.physical.as_deref().unwrap_or_default(),
-            ),
-            (Field::Metadata, &self.host),
-            (Field::Metadata, &self.session),
-            (Field::Metadata, &self.shell),
-            (Field::Metadata, &self.version),
-            (Field::Metadata, &self.executable),
-            (Field::Metadata, &self.id),
-            (Field::Metadata, &self.writer),
+            (Field::Command, self.command),
+            (Field::Directory, self.logical),
+            (Field::Directory, self.physical.unwrap_or_default()),
+            (Field::Metadata, self.host),
+            (Field::Metadata, self.session),
+            (Field::Metadata, self.shell),
+            (Field::Metadata, self.version),
+            (Field::Metadata, self.executable),
+            (Field::Metadata, self.id),
+            (Field::Metadata, self.writer),
         ] {
             if value.contains('\0')
                 || Rules.scan(Input {
@@ -88,7 +117,7 @@ impl Event {
 #[derive(Default)]
 pub struct History {
     index: std::cell::RefCell<Timeline>,
-    rows: HashMap<(String, String), Event>,
+    rows: rows::Rows,
 }
 
 #[derive(Default)]
@@ -146,16 +175,23 @@ fn record(event: &Event) -> Record {
 }
 
 impl History {
-    pub fn events(&self) -> impl ExactSizeIterator<Item = &Event> {
-        self.rows.values()
+    pub fn events(&self) -> impl Iterator<Item = EventRef<'_>> {
+        self.rows.iter()
+    }
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.rows.len()
+    }
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     /// # Errors
     /// Rejects invalid records or conflicting reuse of an execution ID.
     pub fn insert(&mut self, event: Event) -> Result<(), Error> {
-        let key = (event.writer.clone(), event.id.clone());
-        if let Some(old) = self.rows.get(&key) {
-            return if old == &event {
+        if let Some(old) = self.rows.get(&event.writer, &event.id) {
+            return if old == event.view() {
                 Ok(())
             } else {
                 Err(Error::Conflict)
@@ -163,49 +199,56 @@ impl History {
         }
         let timeline = self.index.get_mut();
         timeline.pending.push(record(&event));
-        if timeline.pending.len() >= 4096 {
+        if timeline.pending.len() >= packed::MAX_ROWS {
             timeline.flush()?;
         }
-        self.rows.insert(key, event);
-        Ok(())
+        self.rows.insert(event)
     }
-    /// Add a verified, disjoint local journal block and optionally reuse its sealed index.
+
+    /// Index a verified journal block and return its disposable cache payload.
     /// # Errors
     /// Rejects duplicate keys or unindexable records.
-    pub fn block(
-        &mut self,
-        events: Vec<Event>,
-        cached: Option<&[u8]>,
-    ) -> Result<Option<Vec<u8>>, Error> {
+    pub fn block(&mut self, events: &[Event]) -> Result<Option<Zeroizing<Vec<u8>>>, Error> {
         if events.is_empty() {
             return Ok(None);
         }
-        let (segment, bytes) = if let Some(s) =
-            cached.and_then(|data| Segment::read_from(data).ok())
-        {
-            (s, None)
-        } else {
-            let s = Segment::build(events.iter().map(record), []).map_err(|_| Error::Invalid)?;
-            let mut bytes = Vec::new();
-            let encoded = s.write_to(&mut bytes).ok().map(|()| bytes);
-            (s, encoded)
-        };
-        let newest = events
-            .iter()
-            .map(|e| e.start_us)
-            .max()
-            .ok_or(Error::Invalid)?;
-        for event in events {
-            if self
-                .rows
-                .insert((event.writer.clone(), event.id.clone()), event)
-                .is_some()
-            {
-                return Err(Error::Conflict);
-            }
+        let packed = Packed::build(events)?;
+        let segment = Segment::build(events.iter().map(record), []).map_err(|_| Error::Invalid)?;
+        let mut data = Zeroizing::new(vec![0; 4]);
+        let encoded = segment.write_to(&mut *data).is_ok();
+        let n = u32::try_from(data.len() - 4).map_err(|_| Error::Invalid)?;
+        data[..4].copy_from_slice(&n.to_le_bytes());
+        if encoded {
+            packed.write(&mut data)?;
         }
+        let newest = self.rows.add(packed)?;
         self.index.get_mut().append(segment, newest)?;
-        Ok(bytes)
+        Ok(encoded.then_some(data))
+    }
+
+    /// Reuse an authenticated block. A cache miss leaves history untouched.
+    /// # Errors
+    /// Rejects overlapping execution identities or invalid search layers.
+    pub fn reopen(&mut self, writer: &str, data: &[u8]) -> Result<bool, Error> {
+        let Some((size, body)) = data.split_first_chunk::<4>() else {
+            return Ok(false);
+        };
+        let Some((index, metadata)) = body.split_at_checked(u32::from_le_bytes(*size) as usize)
+        else {
+            return Ok(false);
+        };
+        let Some(packed) = Packed::read(metadata) else {
+            return Ok(false);
+        };
+        if packed.keys().any(|(w, _, _)| w != writer) {
+            return Ok(false);
+        }
+        let Ok(segment) = Segment::read_from(index) else {
+            return Ok(false);
+        };
+        let newest = self.rows.add(packed)?;
+        self.index.get_mut().append(segment, newest)?;
+        Ok(true)
     }
 
     /// # Errors
@@ -215,29 +258,46 @@ impl History {
         text: &str,
         limit: usize,
         distinct: bool,
-        eligible: impl Fn(&Event) -> bool,
-    ) -> Result<Vec<&Event>, Error> {
+        eligible: impl Fn(&EventRef<'_>) -> bool,
+    ) -> Result<Vec<EventRef<'_>>, Error> {
+        self.select(text, limit, distinct, |writer, id| {
+            self.rows.get(writer, id).as_ref().is_some_and(&eligible)
+        })
+    }
+
+    /// Text-only search can let Indicis rank and collapse candidates before
+    /// resolving any metadata. Only the returned keys need a row lookup.
+    /// # Errors
+    /// Returns an error for invalid or over-budget requests.
+    pub fn search(
+        &self,
+        text: &str,
+        limit: usize,
+        distinct: bool,
+    ) -> Result<Vec<EventRef<'_>>, Error> {
+        self.select(text, limit, distinct, |_, _| true)
+    }
+
+    fn select(
+        &self,
+        text: &str,
+        limit: usize,
+        distinct: bool,
+        allow: impl Fn(&str, &str) -> bool,
+    ) -> Result<Vec<EventRef<'_>>, Error> {
         let mut q = Request::literal(text);
         q.order = Order::Recent;
         q.limit = limit;
         q.distinct = distinct;
         let mut index = self.index.borrow_mut();
         index.flush()?;
-        let mut rows: Vec<&Event> = Vec::new();
+        let mut rows: Vec<EventRef<'_>> = Vec::new();
         for (newest, block) in &index.blocks {
             if rows.len() == limit && rows.last().is_some_and(|e| e.start_us > *newest) {
                 break;
             }
             let keys = block
-                .recent(
-                    &q,
-                    |writer, id| {
-                        self.rows
-                            .get(&(writer.to_owned(), id.to_owned()))
-                            .is_some_and(&eligible)
-                    },
-                    || false,
-                )
+                .recent(&q, &allow, || false)
                 .map_err(|_| Error::Invalid)?;
             if keys.is_empty() {
                 continue;
@@ -246,7 +306,7 @@ impl History {
             for key in keys {
                 rows.push(
                     self.rows
-                        .get(&(key.namespace, key.id))
+                        .get(&key.namespace, &key.id)
                         .ok_or(Error::Invalid)?,
                 );
             }
@@ -254,19 +314,23 @@ impl History {
                 continue;
             }
             // A block's first N distinct matches suffice for the global top N.
-            rows.sort_unstable_by_key(|e| (std::cmp::Reverse(e.start_us), &e.writer, &e.id));
+            rows.sort_unstable_by_key(|e| (std::cmp::Reverse(e.start_us), e.writer, e.id));
             if distinct {
                 let mut seen = std::collections::HashSet::new();
-                rows.retain(|e| seen.insert(e.command.as_str()));
+                rows.retain(|e| seen.insert(e.command));
             }
             rows.truncate(limit);
         }
         Ok(rows)
     }
-    pub fn top(&self, limit: usize, eligible: impl Fn(&Event) -> bool) -> Vec<(&str, usize)> {
+    pub fn top(
+        &self,
+        limit: usize,
+        eligible: impl Fn(&EventRef<'_>) -> bool,
+    ) -> Vec<(&str, usize)> {
         let mut counts = HashMap::new();
-        for e in self.rows.values().filter(|e| eligible(e)) {
-            *counts.entry(e.command.as_str()).or_default() += 1usize;
+        for e in self.events().filter(eligible) {
+            *counts.entry(e.command).or_default() += 1usize;
         }
         let mut result: Vec<_> = counts.into_iter().collect();
         result.sort_unstable_by_key(|&(text, n)| (std::cmp::Reverse(n), text));

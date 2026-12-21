@@ -176,8 +176,8 @@ impl Scope {
     }
 }
 impl View {
-    fn eligible(&self, e: &Event) -> bool {
-        (!self.success || e.exit == 0) && self.host.as_ref().is_none_or(|h| h == &e.host)
+    fn eligible(&self, e: &recursh_core::EventRef<'_>) -> bool {
+        (!self.success || e.exit == 0) && self.host.as_ref().is_none_or(|h| h == e.host)
     }
 }
 fn password(prompt: &str) -> Result<Zeroizing<String>> {
@@ -498,7 +498,7 @@ fn read_history(action: Action, store: &Store, id: &Identity) -> Result<()> {
         check()?;
         if view.json {
             for e in rows {
-                writeln!(out, "{}", serde_json::to_string(e)?)?;
+                writeln!(out, "{}", serde_json::to_string(&e)?)?;
             }
         } else {
             console::events(&mut out, &rows)?;
@@ -514,7 +514,7 @@ fn audit(history: &recursh_core::History, store: &Store, id: &Identity) -> Resul
     for e in history.events() {
         if e.screen().is_err() {
             check()?;
-            writeln!(out, "Review  {}  {}", display(&e.writer), display(&e.id))?;
+            writeln!(out, "Review  {}  {}", display(e.writer), display(e.id))?;
             flagged += 1;
         }
     }
@@ -522,7 +522,7 @@ fn audit(history: &recursh_core::History, store: &Store, id: &Identity) -> Resul
     writeln!(
         out,
         "Built-in rules   {} checked   {flagged} flagged",
-        history.events().len()
+        history.len()
     )?;
     Ok(())
 }

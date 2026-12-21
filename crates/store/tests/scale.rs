@@ -34,15 +34,22 @@ fn disposable_cache_checks_source_and_recovers() {
     }
     let load = || LiveHistory::cached(&store, &id, &key, None, Some(cache.clone()));
     for _ in 0..2 {
-        assert_eq!(load().unwrap().history().events().len(), 128);
+        assert_eq!(load().unwrap().history().len(), 128);
     }
     let path = cache.join("timeline-v1").join(id.writer()).join("0.block");
     let bytes = fs::read(&path).unwrap();
     assert!(!bytes.windows(16).any(|w| w == b"synthetic-canary"));
     fs::write(&path, b"unknown format").unwrap();
-    assert_eq!(load().unwrap().history().events().len(), 128);
+    assert_eq!(load().unwrap().history().len(), 128);
+    let rebuilt = fs::read(&path).unwrap();
+    assert_ne!(rebuilt, b"unknown format");
+    let reopened = load().unwrap();
+    let matches = reopened.history().search("canary 127", 1, true).unwrap();
+    assert_eq!(matches[0].start_us, 127);
+    assert_eq!(fs::read(&path).unwrap(), rebuilt);
+    assert_eq!(fs::read_dir(&cache).unwrap().count(), 1);
     store.append(&id, &key, &row(id.writer(), 128)).unwrap();
-    assert_eq!(load().unwrap().history().events().len(), 129);
+    assert_eq!(load().unwrap().history().len(), 129);
     let journal = tmp.path().join("state/journal");
     let mut damaged = fs::read(&journal).unwrap();
     damaged[11] ^= 1;

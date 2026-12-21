@@ -82,15 +82,15 @@ pub fn generate<'a>(mut consume: impl FnMut(Sample<'a>) -> Result<()>) -> Result
 }
 
 impl<'a> Sample<'a> {
-    pub fn from_event(event: &'a recursh_core::Event) -> Result<Self> {
+    pub fn from_event(event: recursh_core::EventRef<'a>) -> Result<Self> {
         Ok(Self {
-            writer: Some(&event.writer),
-            id: Cow::Borrowed(&event.id),
-            session: Cow::Borrowed(&event.session),
-            cwd: &event.logical,
-            shell: &event.shell,
-            command: &event.command,
-            host: &event.host,
+            writer: Some(event.writer),
+            id: Cow::Borrowed(event.id),
+            session: Cow::Borrowed(event.session),
+            cwd: event.logical,
+            shell: event.shell,
+            command: event.command,
+            host: event.host,
             start: time::OffsetDateTime::from_unix_timestamp_nanos(
                 i128::from(event.start_us) * 1000,
             )?,

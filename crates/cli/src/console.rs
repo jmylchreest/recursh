@@ -1,4 +1,4 @@
-use super::{Event, Root, Store, cached, display};
+use super::{Root, Store, cached, display};
 use anyhow::Result;
 use std::{
     io::{self, IsTerminal, Write},
@@ -148,7 +148,7 @@ pub fn age(us: i64) -> String {
     }
 }
 
-pub fn events(out: &mut impl Write, events: &[&Event]) -> io::Result<()> {
+pub fn events(out: &mut impl Write, events: &[recursh_core::EventRef<'_>]) -> io::Result<()> {
     let width = columns();
     let mut sizes = [0; 3];
     let rows: Vec<_> = events
@@ -159,7 +159,7 @@ pub fn events(out: &mut impl Write, events: &[&Event]) -> io::Result<()> {
                 0 => "ok".into(),
                 code => format!("!{code}"),
             };
-            let cells = [age(e.start_us), display(&e.host), result];
+            let cells = [age(e.start_us), display(e.host), result];
             for (size, cell) in sizes.iter_mut().zip(&cells) {
                 *size = (*size).max(cell.width());
             }
@@ -177,7 +177,7 @@ pub fn events(out: &mut impl Write, events: &[&Event]) -> io::Result<()> {
         };
         let pad = " ".repeat(host_width - host.width());
         let prefix = format!("{age:>age_width$}  {host}{pad}  {result:>exit_width$}  ");
-        row(out, &prefix, &display(&event.command), width)?;
+        row(out, &prefix, &display(event.command), width)?;
     }
     Ok(())
 }

@@ -161,7 +161,7 @@ impl Screen {
     fn list(
         &mut self,
         frame: &mut Vec<u8>,
-        rows: &[&recursh_core::Event],
+        rows: &[recursh_core::EventRef<'_>],
         selected: usize,
         scope: &str,
         (w, h): (u16, u16),
@@ -222,7 +222,7 @@ impl Screen {
 
     fn draw(
         &mut self,
-        rows: &[&recursh_core::Event],
+        rows: &[recursh_core::EventRef<'_>],
         query: &str,
         selected: usize,
         shared: bool,
@@ -232,14 +232,14 @@ impl Screen {
         let (w, h) = terminal::size()?;
         let h = h.max(1);
         let scope = scope_label(shared, all);
-        let hit = rows.get(selected).copied();
+        let hit = rows.get(selected);
         let input = if confirm {
             clip(
                 "Multiline command. Enter again to select, Esc to cancel.",
                 w,
             )
         } else {
-            prompt(&self.ui, hit.map_or("", |e| &e.host), scope, query, w)
+            prompt(&self.ui, hit.map_or("", |e| e.host), scope, query, w)
         };
         self.cursor = u16::try_from(input.width())?;
         let mut frame = Vec::new();
@@ -294,7 +294,7 @@ fn dim(text: String, styled: bool) -> String {
 }
 
 fn result(
-    hit: Option<&recursh_core::Event>,
+    hit: Option<&recursh_core::EventRef<'_>>,
     w: u16,
     context: ContextLabel,
     styled: bool,
@@ -302,11 +302,11 @@ fn result(
     let Some(e) = hit else {
         return clip("No matching commands", w);
     };
-    let mut text = clip(&e.command, w);
+    let mut text = clip(e.command, w);
     let label = match context {
         ContextLabel::None => return text,
-        ContextLabel::Host => clip(&e.host, 13),
-        ContextLabel::HostAge => format!("{}  {}", clip(&e.host, 13), console::age(e.start_us)),
+        ContextLabel::Host => clip(e.host, 13),
+        ContextLabel::HostAge => format!("{}  {}", clip(e.host, 13), console::age(e.start_us)),
     };
     let spaces = usize::from(w).saturating_sub(1 + text.width() + label.width());
     if spaces >= 2 {
@@ -474,7 +474,7 @@ pub fn pick(
         let Some(k) = key else {
             anchor = rows
                 .get(selected)
-                .map(|e| (e.writer.clone(), e.id.clone(), e.command.clone()));
+                .map(|e| (e.writer.to_owned(), e.id.to_owned(), e.command.to_owned()));
             live.refresh()?;
             continue;
         };
@@ -495,14 +495,14 @@ pub fn pick(
             (KeyCode::Esc, _) | (KeyCode::Char('c' | 'g'), true) => return Ok(None),
             (KeyCode::Enter, _) => {
                 if let Some(event) = rows.get(selected) {
-                    let command = &event.command;
+                    let command = event.command;
                     if command.chars().any(char::is_control) && !confirm {
                         confirm = true;
                         continue;
                     }
                     screen.pulse(Pulse::Select);
                     screen.animate()?;
-                    return Ok(Some(command.clone()));
+                    return Ok(Some(command.to_owned()));
                 }
             }
             (KeyCode::Char('u'), true) => {

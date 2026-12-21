@@ -6,7 +6,6 @@ For shipped features, see the [changelog](../CHANGELOG.md). Use synthetic histor
 
 - [ ] Compare a small in-memory index of recent commands with encrypted, seekable pages for older history. Measure startup without full journal replay.
 - [ ] Test interrupted cache updates, lock, purge, revocation and key changes. Keep the journal authoritative.
-- [ ] Follow [Indicis #3](https://github.com/jmylchreest/indicis/issues/3) and compare any upstream fix with the independent block merge.
 - [ ] Test `recent_many` with overlapping timestamps, duplicates and deletes. Handle the 256-partition limit without dropping writers or limiting membership.
 - [ ] Replace full shared reloads with verified incremental updates. Cancel superseded queries and recheck access before display.
 - [ ] Compare literal, fuzzy and ranked matches with labelled fixtures. Share Unicode, tie and prefix cases with the Indicis Rust, Go and JavaScript readers.
@@ -39,5 +38,5 @@ For shipped features, see the [changelog](../CHANGELOG.md). Use synthetic histor
 - [ ] [Agent session search and cross-tool resume](agent-threads.md).
 - [ ] Semantic and vector search after quality tests.
 - [ ] Hosted sync, S3 and other object stores.
-- [ ] An optional background service if benchmarks justify it.
+- [ ] Evaluate an opt-in search service only if benchmarks justify it. Keep it disabled by default. Review idle shutdown, lock, purge, revocation and access to decrypted history before implementing it.
 - [ ] Native graphical applications.

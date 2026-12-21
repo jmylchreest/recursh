@@ -84,12 +84,12 @@ fn merge_disjoint_blocks_with_ties_repeats_and_filters() {
     for i in (0..270).rev() {
         let mut e = row("a", &format!("{i:03}"), i % 10, i32::from(i % 2 != 0));
         e.command = format!("echo {}", i % 7);
-        h.block(vec![e], None).unwrap();
+        h.block(&[e]).unwrap();
     }
     let mut expected: Vec<_> = h.events().filter(|e| e.exit == 0).collect();
-    expected.sort_by_key(|e| (std::cmp::Reverse(e.start_us), &e.id));
+    expected.sort_by_key(|e| (std::cmp::Reverse(e.start_us), e.id));
     let mut seen = std::collections::HashSet::new();
-    expected.retain(|e| seen.insert(&e.command));
+    expected.retain(|e| seen.insert(e.command));
     let hits = h.recent("echo", 5, true, |e| e.exit == 0).unwrap();
     assert!(hits == expected[..5]);
 }
@@ -119,7 +119,77 @@ fn result_limit_does_not_bound_history_or_live_updates() {
     assert_eq!(hits[0].id, "old");
     let hits = history.recent("oldest", 2, false, |_| true).unwrap();
     assert_eq!(
-        hits.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+        hits.iter().map(|e| e.id).collect::<Vec<_>>(),
         ["live", "old"]
     );
+}
+
+#[test]
+fn packed_rows_preserve_metadata_and_live_identity() {
+    let mut a = row("laptop", "0", -1, -1);
+    a.physical = Some("/repo/界".into());
+    a.logical = "/linked".into();
+    a.duration_us = u64::MAX;
+    a.command = "echo 🌌\n世界".into();
+    let mut b = row("laptop", "1", 1, 0);
+    b.command = a.command.clone();
+    b.host = String::new();
+    let mut c = row("laptop", "2", 2, 1);
+    c.physical = Some(String::new());
+    let events = [a, b, c];
+    let payload = History::default().block(&events).unwrap().unwrap();
+    let mut history = History::default();
+    assert!(!history.reopen("other", &payload).unwrap());
+    assert!(history.is_empty());
+    assert!(history.reopen("laptop", &payload).unwrap());
+    assert!(history.events().eq(events.iter().map(Event::view)));
+    history.insert(events[0].clone()).unwrap();
+    assert_eq!(history.len(), 3);
+    let mut conflict = events[0].clone();
+    conflict.host = "other".into();
+    assert!(matches!(history.insert(conflict), Err(Error::Conflict)));
+    let results = history
+        .recent("世界", 5, true, |e| e.physical == Some("/repo/界"))
+        .unwrap();
+    assert!(results == [events[0].view()]);
+    let fresh = row("peer", "0", 3, 0);
+    history.insert(fresh.clone()).unwrap();
+    assert!(
+        history.search("", 10, false).unwrap()
+            == [
+                fresh.view(),
+                events[2].view(),
+                events[1].view(),
+                events[0].view()
+            ]
+    );
+    assert_eq!(history.top(2, |_| true).len(), 2);
+}
+
+#[test]
+fn invalid_blocks_do_not_publish_rows() {
+    let a = row("laptop", "aa", 2, 0);
+    let b = row("laptop", "bb", 3, 0);
+    let mut history = History::default();
+    history.insert(b.clone()).unwrap();
+    assert!(matches!(
+        history.block(&[a.clone(), b]),
+        Err(Error::Conflict)
+    ));
+    assert_eq!(history.len(), 1);
+    history.insert(a.clone()).unwrap();
+    let mut payload = History::default().block(&[a]).unwrap().unwrap();
+    let mut reopened = History::default();
+    for n in 0..payload.len() {
+        assert!(!reopened.reopen("laptop", &payload[..n]).unwrap());
+    }
+    payload.extend_from_slice(&[0]);
+    assert!(!reopened.reopen("laptop", &payload).unwrap());
+    payload.pop();
+    let start = payload.len() - 40;
+    for bad in [0, u16::MAX] {
+        payload[start..start + 2].copy_from_slice(&bad.to_le_bytes());
+        assert!(!reopened.reopen("laptop", &payload).unwrap());
+    }
+    assert!(reopened.is_empty());
 }
