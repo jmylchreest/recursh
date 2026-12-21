@@ -1138,7 +1138,7 @@ mod tests {
         assert_eq!(input, "git  ");
         assert!(edit_query(&mut input, ctrl_w));
         assert!(edit_query(&mut input, ctrl_w));
-        assert!(input.is_empty());
+        assert_eq!(input, "");
     }
     #[test]
     fn clipping_and_deleting_use_whole_graphemes() {

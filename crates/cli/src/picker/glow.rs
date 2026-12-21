@@ -420,7 +420,7 @@ impl Glow {
         let x = col / f32::from(self.width.max(1));
         let pulse = match self.pulse {
             Pulse::Open | Pulse::Refresh => (x - phase).abs().mul_add(-5., 1.).max(0.),
-            Pulse::Edit => (1. - (col - phase * 12.).abs() / 8.).max(0.),
+            Pulse::Edit => (1. - (phase.mul_add(-12., col)).abs() / 8.).max(0.),
             Pulse::Scope | Pulse::Select => 1.,
         };
         let ambient = if self.motion == Motion::Ambient {
@@ -604,7 +604,7 @@ mod tests {
             let mut frame = Vec::new();
             glow.paint_edge(&mut frame, glow.origin)?;
             if motion == Motion::Off {
-                assert!(frame.is_empty());
+                assert_eq!(frame, b"");
             } else {
                 let text = String::from_utf8_lossy(&frame);
                 assert!(

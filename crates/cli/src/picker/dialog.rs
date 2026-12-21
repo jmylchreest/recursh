@@ -478,7 +478,7 @@ mod tests {
         let command = "printf '雪'\n\techo done";
         let mut terminal = Vec::new();
         copy_with(Some(tool), &mut terminal, command)?;
-        assert!(terminal.is_empty());
+        assert_eq!(terminal, b"");
         assert_eq!(std::fs::read_to_string(file)?, command);
         Ok(())
     }
