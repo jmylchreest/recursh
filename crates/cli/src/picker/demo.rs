@@ -113,7 +113,7 @@ impl Gallery {
         lines: &[String],
     ) -> Result<String> {
         let (input, x) = prompt_at(
-            &screen.ui,
+            screen.ui.prompt.as_deref(),
             hit.map_or("", |e| e.host),
             &screen.scope_prompt(view),
             query,
@@ -121,13 +121,7 @@ impl Gallery {
             w.saturating_sub(1),
         );
         let col = u16::try_from(input.width())?;
-        let (inline, _) = result(
-            hit,
-            w.saturating_sub(col + 2),
-            &screen.ui,
-            false,
-            &screen.matcher,
-        );
+        let (inline, _) = result(hit, w.saturating_sub(col + 2), false, &screen.matcher);
         let compact = lines.join("\r\n");
         let tail = display(&query[screen.editor.at..]);
         let under = tail.graphemes(true).next().unwrap_or(" ");
