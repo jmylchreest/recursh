@@ -832,16 +832,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs2"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213"
-dependencies = [
- "libc",
- "winapi",
-]
-
-[[package]]
 name = "futures"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -992,12 +982,6 @@ dependencies = [
  "rand_core 0.10.1",
  "subtle",
 ]
-
-[[package]]
-name = "hashbrown"
-version = "0.16.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
 
 [[package]]
 name = "hashbrown"
@@ -1152,23 +1136,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
- "hashbrown 0.17.2",
+ "hashbrown",
 ]
 
 [[package]]
 name = "indicis"
-version = "0.0.2"
-source = "git+https://github.com/jmylchreest/indicis?rev=0dfe21576aaa99330ffbba9a301dd4e0541ad3f0#0dfe21576aaa99330ffbba9a301dd4e0541ad3f0"
+version = "0.0.3"
+source = "git+https://github.com/jmylchreest/indicis?rev=c3fabd611217e67708f38fdec7d19bec63180c41#c3fabd611217e67708f38fdec7d19bec63180c41"
 dependencies = [
  "crc32fast",
  "flate2",
- "fs2",
- "hashbrown 0.16.1",
+ "hashbrown",
  "lz4_flex",
  "memchr",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.3",
  "tempfile",
  "unicode-general-category",
  "zeroize",
@@ -1297,9 +1280,9 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lz4_flex"
-version = "0.13.0"
+version = "0.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db9a0d582c2874f68138a16ce1867e0ffde6c0bb0a0df85e1f36d04146db488a"
+checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
 
 [[package]]
 name = "memchr"
@@ -1749,7 +1732,7 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
 name = "recursh-cli"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -1774,7 +1757,7 @@ dependencies = [
 
 [[package]]
 name = "recursh-core"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "indicis",
  "regex",
@@ -1786,7 +1769,7 @@ dependencies = [
 
 [[package]]
 name = "recursh-store"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "aes-gcm",
  "age",
