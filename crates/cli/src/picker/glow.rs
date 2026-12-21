@@ -202,15 +202,15 @@ mod tests {
             let mut frame = Vec::new();
             let now = glow.start;
             glow.paint(&mut frame, now)?;
-            assert!(!frame.is_empty());
+            assert_ne!(frame, [0u8; 0]);
             assert_eq!(glow.deadline().is_some(), motion != Motion::Off);
             frame.clear();
             glow.paint(&mut frame, now)?;
-            assert!(frame.is_empty());
+            assert_eq!(frame, [0u8; 0]);
             glow.paint(&mut frame, now + Duration::from_secs(1))?;
             assert_eq!(glow.deadline().is_some(), motion == Motion::Ambient);
             if motion == Motion::Off {
-                assert!(frame.is_empty());
+                assert_eq!(frame, [0u8; 0]);
             }
         }
         Ok(())

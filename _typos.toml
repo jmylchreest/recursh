@@ -1,3 +1,6 @@
 [default.extend-words]
 # keyctl subcommand that reads the payload from stdin.
 padd = "padd"
+
+# Rust terminal UI library.
+Ratatui = "Ratatui"

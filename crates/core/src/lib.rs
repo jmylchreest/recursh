@@ -97,6 +97,7 @@ struct Timeline {
     pending: Vec<Record>,
 }
 impl Timeline {
+    // https://github.com/jmylchreest/indicis/issues/3
     // Recursh has already rejected conflicting identities. Avoid asking each older
     // Indicis layer to search every new key for replacements.
     fn append(&mut self, segment: Segment, newest: i64) -> Result<(), Error> {
@@ -128,7 +129,6 @@ fn record(event: &Event) -> Record {
 }
 
 impl History {
-    #[must_use]
     pub fn events(&self) -> impl ExactSizeIterator<Item = &Event> {
         self.rows.values()
     }

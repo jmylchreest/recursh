@@ -12,6 +12,14 @@ For a quick edit cycle, run `cargo check --locked` or `cargo run --locked -- --h
 
 On Linux, `./dev shells` runs integration tests in disposable homes with isolated credentials. It needs Python 3, Zsh, Bash, Fish, keyutils, D-Bus and gnome-keyring. Use synthetic history in tests and examples.
 
+## Changes to Indicis
+
+Recursh builds directly from the public Indicis Git repository. Keep the full revision in `crates/core/Cargo.toml` and commit the matching `Cargo.lock`.
+
+For a search engine bug or performance problem, check [Indicis issues](https://github.com/jmylchreest/indicis/issues) and [pull requests](https://github.com/jmylchreest/indicis/pulls) first. Share a minimal synthetic example, the pinned revision and expected behaviour. Send reusable fixes upstream with a regression test. Link any temporary workaround here to its upstream issue. Once the fix lands, update the pin, remove the workaround where possible and run `./dev check`.
+
+Keep shell behaviour, history privacy and device permissions in Recursh. Never include real history or credentials in a report.
+
 ## Before opening a pull request
 
 - Start a focused branch from main. Describe the change and how you tested it. Use a Conventional Commit title.

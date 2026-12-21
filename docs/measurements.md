@@ -13,7 +13,7 @@ Run the million-row trial with `cargo test --release -p recursh-store --lib mill
 
 Appending layers asked Indicis to find replacements in every older layer. Recursh already enforces immutable, unique writer and event pairs. Searching independent blocks avoids those comparisons. The merge uses the same timestamp, writer and event ordering. A block can be skipped only when its newest time is strictly older than the last selected execution. Ties require checking the block.
 
-First-open latency and peak memory still need work. Every open reads the committed ciphertext and loads event metadata. Next compare authenticated lazy pages against this baseline. Keep the filter-before-deduplication and tie tests.
+The upstream benchmark and proposed improvement are in [Indicis issue #3](https://github.com/jmylchreest/indicis/issues/3). First-open latency and peak memory still need work. Every open reads the committed ciphertext and loads event metadata. Next compare authenticated lazy pages against this baseline. Keep the filter-before-deduplication and tie tests.
 
 Use `cargo test --release -p recursh-store --test scale timeline -- --ignored --nocapture` for the separate 100,000-row test with per-record durable writes. Override the count with `RECURSH_BENCH_ROWS`. This exercises the storage API, not the whole shell hook.
 
