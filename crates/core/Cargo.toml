@@ -8,7 +8,7 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
-indicis = { version = "=0.0.3", git = "https://github.com/jmylchreest/indicis", rev = "d9360ea26f1544944daafaea543f13a309cc733f", features = ["secrets"] }
+indicis = { version = "=0.0.4", git = "https://github.com/jmylchreest/indicis", rev = "77dfc8d76efd08a65aea8881fd6eb74f0197a746", features = ["secrets"] }
 regex = "=1.13.2"
 serde.workspace = true
 zeroize.workspace = true
