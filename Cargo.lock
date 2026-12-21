@@ -1141,8 +1141,8 @@ dependencies = [
 
 [[package]]
 name = "indicis"
-version = "0.0.3"
-source = "git+https://github.com/jmylchreest/indicis?rev=d9360ea26f1544944daafaea543f13a309cc733f#d9360ea26f1544944daafaea543f13a309cc733f"
+version = "0.0.4"
+source = "git+https://github.com/jmylchreest/indicis?rev=77dfc8d76efd08a65aea8881fd6eb74f0197a746#77dfc8d76efd08a65aea8881fd6eb74f0197a746"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -1732,7 +1732,7 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
 name = "recursh-cli"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -1757,7 +1757,7 @@ dependencies = [
 
 [[package]]
 name = "recursh-core"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "indicis",
  "regex",
@@ -1769,7 +1769,7 @@ dependencies = [
 
 [[package]]
 name = "recursh-store"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "aes-gcm",
  "age",
