@@ -29,6 +29,10 @@
 - Ctrl-R ranks fuzzy matches with smart case. Press Ctrl-F to switch modes or use `search --mode` from scripts.
 - The picker underlines matching text and shows your position in the expanded list. Expanded Aurora wraps the query inside a padded prompt with a separate status line. Set `motion = "fine"` for animated northern lights or compare all styles with `./dev picker`.
 
+### Changed
+
+- Update AES-GCM to 0.11.1 and SHA-2 to 0.11.3 while preserving journal compatibility and import IDs.
+
 ### Fixed
 
 - Aurora keeps its animation timing while you preview or save picker settings. Changing motion starts the new effect.

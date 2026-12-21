@@ -3,7 +3,7 @@ mod cache;
 pub mod exchange;
 mod imports;
 use aes_gcm::{
-    Aes256Gcm, KeyInit, Nonce,
+    Aes256Gcm, KeyInit,
     aead::{Aead, Payload},
 };
 use recursh_core::{Event, History};
@@ -56,15 +56,15 @@ fn seal(key: &Key, aad: &[u8], data: &[u8]) -> Result<Vec<u8>> {
     let mut bytes = nonce.to_vec();
     bytes.extend(
         cipher
-            .encrypt(Nonce::from_slice(&nonce), Payload { msg: data, aad })
+            .encrypt((&nonce).into(), Payload { msg: data, aad })
             .map_err(|_| Error::Invalid)?,
     );
     Ok(bytes)
 }
 fn open(key: &Key, aad: &[u8], data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-    let (nonce, msg) = data.split_at_checked(12).ok_or(Error::Invalid)?;
+    let (nonce, msg) = data.split_first_chunk::<12>().ok_or(Error::Invalid)?;
     Aes256Gcm::new((&**key).into())
-        .decrypt(Nonce::from_slice(nonce), Payload { msg, aad })
+        .decrypt(nonce.into(), Payload { msg, aad })
         .map(Zeroizing::new)
         .map_err(|_| Error::Invalid)
 }

@@ -21,7 +21,8 @@ toml_edit = "=0.25.21"
 serde.workspace = true
 toml = { version = "=1.2.3", default-features = false, features = ["serde", "parse", "std"] }
 time = { version="=0.3.55",default-features=false,features=["std","parsing"] }
-sha2 = "=0.10.9"
+sha2 = "=0.11.3"
+hex = "=0.4.3"
 gethostname = "=1.1.0"
 unicode-segmentation = "=1.14.0"
 unicode-width = "=0.2.3"

@@ -181,7 +181,7 @@ impl Options {
             }
             let event = Event {
                 writer: id.writer().into(),
-                id: format!("{:x}", h.finalize())[..32].to_owned(),
+                id: hex::encode(&h.finalize()[..16]),
                 command: row.command,
                 logical: row.cwd,
                 physical: None,

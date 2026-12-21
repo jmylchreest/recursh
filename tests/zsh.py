@@ -481,6 +481,8 @@ def exercise(root):
             assert b"Would import 1" in cli("import", source, path, "--dry-run")
             assert b"Imported 1" in cli("import", source, path)
             assert b"1 duplicates" in cli("import", source, path)
+        # Existing imports must retain their IDs across dependency upgrades.
+        assert json.loads(cli("search", "--json", "imported-atuin"))["id"] == "13c280a187c3572bfe4ec00073f5ee62"
         assert search("user:alex imported-") == ["echo imported-atuin"]
         assert search("@desk $user:alex imported-") == ["echo imported-atuin"]
         assert not search("@desk user:sam imported-")
