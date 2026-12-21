@@ -105,7 +105,7 @@ impl Packed {
         {
             return None;
         }
-        for row in rows.chunks_exact(ROW_BYTES) {
+        for row in rows.as_chunks::<ROW_BYTES>().0 {
             for (i, pair) in row[..FIELDS * 2].as_chunks::<2>().0.iter().enumerate() {
                 let id = usize::from(u16::from_le_bytes(*pair));
                 if id > strings || (id == 0 && i != FIELDS - 1) {
@@ -131,7 +131,9 @@ impl Packed {
 
     pub fn keys(&self) -> impl Iterator<Item = (&str, &str, i64)> {
         self.rows
-            .chunks_exact(ROW_BYTES)
+            .as_chunks::<ROW_BYTES>()
+            .0
+            .iter()
             .map(|r| (self.field(r, 0), self.field(r, 1), start(r)))
     }
 
