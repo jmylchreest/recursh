@@ -1142,7 +1142,7 @@ dependencies = [
 [[package]]
 name = "indicis"
 version = "0.0.3"
-source = "git+https://github.com/jmylchreest/indicis?rev=c3fabd611217e67708f38fdec7d19bec63180c41#c3fabd611217e67708f38fdec7d19bec63180c41"
+source = "git+https://github.com/jmylchreest/indicis?rev=d9360ea26f1544944daafaea543f13a309cc733f#d9360ea26f1544944daafaea543f13a309cc733f"
 dependencies = [
  "crc32fast",
  "flate2",

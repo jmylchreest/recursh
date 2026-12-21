@@ -141,10 +141,22 @@ def exercise(root):
         expect("READY> ")
         send("\x12")
         expect("):")
-        send("lineone\r")
+        send("lineone\x1b[C")
+        expect("Multiline command")
+        send("\x1b[C")
         expect("Multiline command")
         send("\x1b")
         expect("READY> ")
+        # Right hands the selection to ZLE. Edits land at the end without running it.
+        send("needle\x12\t")
+        expect("Tab compact")
+        send("\x1b[C")
+        expect("READY> echo synthetic-needle")
+        send("-edited")
+        expect("-edited")
+        send("\x03")
+        expect("READY> ")
+        assert cli("history", "--json").count(b"synthetic-needle") == 1
         # While ZLE waits for a selection, another shell submits new executions.
         def capture(text):
             stamp = str(time.time_ns() // 1000)

@@ -235,7 +235,7 @@ impl Screen {
         let hit = rows.get(selected);
         let input = if confirm {
             clip(
-                "Multiline command. Enter again to select, Esc to cancel.",
+                "Multiline command. Press Enter to select, Esc to cancel.",
                 w,
             )
         } else {
@@ -478,8 +478,8 @@ pub fn pick(
             live.refresh()?;
             continue;
         };
-        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-        match (k.code, ctrl) {
+        let edit = widget && k.code == KeyCode::Right && k.modifiers.is_empty();
+        match (k.code, k.modifiers.contains(KeyModifiers::CONTROL)) {
             (KeyCode::Char('d'), true) => {
                 screen.pulse(Pulse::Scope);
                 all = !all;
@@ -493,10 +493,10 @@ pub fn pick(
                 selected = 0;
             }
             (KeyCode::Esc, _) | (KeyCode::Char('c' | 'g'), true) => return Ok(None),
-            (KeyCode::Enter, _) => {
+            _ if k.code == KeyCode::Enter || edit => {
                 if let Some(event) = rows.get(selected) {
                     let command = event.command;
-                    if command.chars().any(char::is_control) && !confirm {
+                    if command.chars().any(char::is_control) && (!confirm || edit) {
                         confirm = true;
                         continue;
                     }

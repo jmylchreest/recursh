@@ -6,6 +6,7 @@
 
 ### Added
 
+- Press Right Arrow to edit a match at the shell prompt.
 - Choose a compact, inline or expanded history prompt. Configure the host label, result position and optional Aurora effects.
 - Status, search, history and stats adapt to the terminal width.
 
@@ -15,6 +16,10 @@
 - Held arrows reuse search results and redraw changed lines.
 - Search independent history blocks together with Indicis 0.0.3. The first search rebuilds old cache blocks in place. Journal and backup formats are unchanged.
 - Read execution details as needed from a compact binary cache to reduce memory use.
+
+### Fixed
+
+- Prevent Fish from skipping commands when timestamp calculations produce fractional microseconds.
 
 ## [0.0.1] - 2026-12-21
 

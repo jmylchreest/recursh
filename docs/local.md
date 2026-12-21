@@ -16,7 +16,7 @@ Ctrl-R searches the full history in scope and shows up to 10,000 matches. Each e
 
 Search applies filters before selecting the newest occurrence of each command. Use `--all` for repeats. History always includes repeats. Stats counts executions by exact command.
 
-The standalone picker prints your selection. The shell widget inserts it for editing. Press Enter twice to confirm a multiline command. Ctrl-U clears the query. Press Ctrl-R again for an older match or Ctrl-S for a newer one. Ctrl-P moves up and Ctrl-N moves down. Ctrl-O switches between local and shared history. Ctrl-D toggles repeats. Escape, Ctrl-C and Ctrl-G cancel.
+The standalone picker prints your selection. In the shell widget, Right Arrow or Enter puts the selection on the command line with the cursor at the end. Use your usual shell editing keys. For a multiline command, press Enter at the confirmation prompt. Ctrl-U clears the query. Press Ctrl-R again for an older match or Ctrl-S for a newer one. Ctrl-P moves up and Ctrl-N moves down. Ctrl-O switches between local and shared history. Ctrl-D toggles repeats. Escape, Ctrl-C and Ctrl-G cancel.
 
 The picker checks for new commits every 200 ms. Local updates add new records to the open index. A change in the shared directory triggers a full verification and reload. Locking or purging invalidates an open view. Printed results are snapshots.
 
