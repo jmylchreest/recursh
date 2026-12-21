@@ -11,6 +11,10 @@
 
 - Group pending commands by encoded size and count during sync. Large backlogs produce fewer files, and small updates still flush immediately.
 
+### Fixed
+
+- Queue shell captures on the journal lock to reduce skipped commands during bursts of writes. The one-second hook deadline still applies.
+
 ## [0.0.4] - 2026-12-21
 
 ### Added

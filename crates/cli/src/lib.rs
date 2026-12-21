@@ -276,7 +276,7 @@ fn capture(store: &Store, id: &Identity, shell: &str) -> Result<()> {
         exit: status.parse()?,
     };
     let key = cached(id)?;
-    match store.append(id, &key, &event) {
+    match store.capture(id, &key, &event) {
         Err(recursh_store::Error::Busy) => std::process::exit(75),
         Err(recursh_store::Error::Policy(recursh_core::Error::Private)) => std::process::exit(77),
         result => result?,
