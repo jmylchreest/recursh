@@ -185,7 +185,7 @@ def exercise(root):
         send("\x0f")
         expect("Scope > ")
         expect("@other")
-        send("OTHe\r")
+        send("THE\r")
         expect("@other: freshmarker")
         send("\x15synthetic-needle")
         expect("@other: synthetic-needle")
