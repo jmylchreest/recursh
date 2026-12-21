@@ -119,7 +119,7 @@ panel = true # padded input in expanded Aurora
 columns = ["duration", "age", "host"] # also exit, shell and path, [] for commands only
 age = "auto" # auto, relative, seconds or iso
 wrap = true # allow two lines for the selected command
-context = "none" # none, host or host-age
+context = "auto" # auto, none, host or host-age
 theme = "aurora" # terminal, aurora or plain
 palette = "auto" # auto, ocean, plum, ember or light
 motion = "auto" # auto, off, subtle, ambient or fine
@@ -155,7 +155,7 @@ Use up to 48 ASCII letters, digits, underscores or hyphens for the filename stem
 
 Age updates while you browse. Auto shows seconds, minutes, hours or days, then switches to a UTC date after a week. Relative keeps counting days. Seconds shows the full age in seconds, such as `500s`. ISO shows the start time in UTC, such as `2026-01-03T12:15Z`.
 
-Tab fills the query with the selected command and keeps the picker open. Right moves through the query and returns the selection to the shell at the end. When a filter menu is open, Tab, Right or Enter accepts its highlighted item. In inline mode a matching prefix shows the remaining text dimmed on styled terminals.
+Tab fills the query with the selected command and keeps the picker open. Right moves through the query and returns the selection to the shell at the end. When a filter menu is open, Tab, Right or Enter accepts its highlighted item. In inline mode, styled terminals show the remaining text of a prefix match dimmed at the cursor. The default prompt shows just the scope or host filter. With `context = "auto"`, the right edge shows `!` for failures, the hostname for global searches unless a single host is selected, the command age and, while cycling, the match position. Fields drop from the right to keep four columns clear after the suggestion. Choose `none` to hide the status, `host` for the hostname alone or `host-age` for both hostname and age.
 
 F2 shows all settings next to compact and inline prompts, scrolling only when the terminal is too short. The full list uses a centred dialog. Both work without colour on terminals that support cursor movement. Press Enter to save or Escape to cancel. The initial layout takes effect on the next search.
 

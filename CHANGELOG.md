@@ -9,6 +9,7 @@
 
 ### Changed
 
+- Inline search keeps dim completions at the cursor and moves the hostname into a right-aligned status alongside age, failures and match position. Status fields disappear as space runs out.
 - Group pending commands by encoded size and count during sync. Large backlogs produce fewer files, and small updates still flush immediately.
 
 ## [0.0.4] - 2026-12-21

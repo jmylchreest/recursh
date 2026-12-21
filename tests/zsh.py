@@ -185,7 +185,7 @@ def exercise(root):
         send("\t")
         assert b"\x1b[?1049h" not in expect("): echo synthetic-needle")
         send("\x1b[Z")
-        assert b"\x1b[?1049h" not in expect("): echo synthetic-needle")
+        assert b"\x1b[?1049h" not in expect("[global] echo synthetic-needle")
         send("\x1b[Z")
         expect("F2 Setup")
         send("\x1b[C")
@@ -532,31 +532,36 @@ def exercise(root):
             capture("echo quiet-probe")
             send("\x12")
             frame = expect("\x1b[?25h")
-            assert b"(recursh): " in frame and b"quiet-probe" not in frame
+            prefix = "[global] " if style == "inline" else "[global] (recursh): "
+            assert prefix.encode() in frame and b"quiet-probe" not in frame
             assert b"No matching commands" not in frame
             send("\t\x1b[C\r\x12")
             if style == "inline":
-                line = "[global] (other): echo quiet-probe"
+                line = "[global] echo quiet-probe"
                 expect(line)
+                expect("@other")
+                expect("1/")
                 expect(f"\x1b[{len(line)+1}G\x1b[?25h")
                 send("\x12")
-                expect("): echo older-quiet")
+                expect("[global] echo older-quiet")
                 send("\x13")
-                expect("): echo quiet-probe")
+                expect("[global] echo quiet-probe")
                 send("\x1b[D!")
-                expect("): echo quiet-prob!e")
+                expect("[global] echo quiet-prob!e")
                 send("\x05\x15")
-                expect("(recursh): ")
+                expect(prefix)
             else:
                 expect("echo quiet-probe")
             send("echo quiet-")
             if style == "inline":
-                expect("echo quiet-\x1b[2mprobe\x1b[22m")
-                assert expect("\x1b[0m") == b" " * (99 - len("[global] (other): echo quiet-probe"))
+                expect("[global] echo quiet-\x1b[2mprobe\x1b[22m")
+                gap = expect("\x1b[2m@other  ")
+                age = expect("\x1b[22m")
+                assert gap == b" " * (99 - len("[global] echo quiet-probe@other  ") - len(age))
             else:
                 expect("): echo quiet-")
             send("\x15")
-            expect("(recursh): ")
+            expect(prefix)
             send("\x07")
             expect("READY> ")
         config.write_text('[ui]\nstyle="expanded"\nmotion="ambient"\ncolumns=["duration","exit","host","age"]\n')
