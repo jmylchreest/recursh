@@ -108,6 +108,9 @@ impl Matcher {
     // Lower penalties rank first. Keep ties chronological, including commands
     // with different arguments after the same matching prefix.
     pub fn penalty(&self, cmd: &str) -> Option<(bool, usize, usize, usize, usize)> {
+        if self.words.len() == 1 && cmd.starts_with(&self.text) {
+            return Some((cmd != self.text, 0, 0, 0, 0));
+        }
         let mut skipped = 0;
         let mut scattered = 0;
         let mut case = 0;

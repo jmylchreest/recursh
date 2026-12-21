@@ -115,16 +115,15 @@ impl Filters {
 #[derive(Default)]
 pub struct Narrow {
     prefix: String,
-    rejected: Vec<bool>,
+    candidates: recursh_core::CandidateSet,
 }
 impl Narrow {
-    fn prepare(&mut self, text: &str, len: usize) {
+    fn prepare(&mut self, text: &str) {
         // Only text failures are monotonic on extension. Never remember
         // filter failures, rank cutoffs or collapsed duplicates.
         if !text.starts_with(&self.prefix) {
-            self.rejected.clear();
+            self.candidates.clear();
         }
-        self.rejected.resize(len, false);
         self.prefix.clear();
         self.prefix.push_str(text);
     }
@@ -216,10 +215,10 @@ impl super::View {
             let mut scores = std::collections::HashMap::new();
             let mut sample = 0;
             let mut cache = true;
-            narrow.prepare(&q.text, h.len());
-            for (e, rejected) in h.candidates().zip(&mut narrow.rejected) {
-                if *rejected || (filtered && !self.matches(&e.event(), q)) {
-                    continue;
+            narrow.prepare(&q.text);
+            h.refine(&mut narrow.candidates, |e| {
+                if filtered && !self.matches(&e.event(), q) {
+                    return true;
                 }
                 // Avoid a hash lookup on every execution in mostly unique histories.
                 let score = if cache {
@@ -233,12 +232,11 @@ impl super::View {
                     matcher.penalty(e.command)
                 };
                 let Some(score) = score else {
-                    *rejected = true;
-                    continue;
+                    return false;
                 };
                 let rank = (score, std::cmp::Reverse(e.start_us), e.writer, e.id);
                 if cutoff.is_some_and(|worst| rank >= worst) {
-                    continue;
+                    return true;
                 }
                 hits.push((rank, e));
                 if hits.len() == 2 * limit.max(1024) {
@@ -258,7 +256,8 @@ impl super::View {
                         cutoff = hits.iter().map(|row| row.0).max();
                     }
                 }
-            }
+                true
+            });
             hits.sort_unstable_by_key(|row| row.0);
             seen.clear();
             return Ok(hits

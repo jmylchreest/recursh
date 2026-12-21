@@ -9,6 +9,24 @@ enum Batch {
     Packed(Packed),
 }
 impl Batch {
+    fn candidate(&self, index: usize) -> Candidate<'_> {
+        let (writer, id, command, start_us) = match self {
+            Self::Packed(p) => p.candidate(index),
+            Self::Live(rows) => {
+                let e = rows[index].view();
+                (e.writer, e.id, e.command, e.start_us)
+            }
+        };
+        Candidate {
+            writer,
+            id,
+            command,
+            start_us,
+            batch: self,
+            index,
+        }
+    }
+
     fn get(&self, i: usize) -> EventRef<'_> {
         match self {
             Self::Live(rows) => rows[i].view(),
@@ -50,27 +68,48 @@ pub struct Rows {
     count: usize,
 }
 
+/// One bit per execution. Reuse only for refinements of the same history.
+/// Appending rows is safe because unused bits start set.
+#[derive(Default)]
+pub struct CandidateSet(Vec<Vec<u64>>);
+
+impl CandidateSet {
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
 impl Rows {
-    pub fn candidates(&self) -> impl Iterator<Item = Candidate<'_>> {
-        self.batches.iter().flat_map(|batch| {
-            (0..batch.len()).map(move |index| {
-                let (writer, id, command, start_us) = match batch {
-                    Batch::Packed(p) => p.candidate(index),
-                    Batch::Live(rows) => {
-                        let e = rows[index].view();
-                        (e.writer, e.id, e.command, e.start_us)
+    pub fn refine<'a>(
+        &'a self,
+        set: &mut CandidateSet,
+        mut keep: impl FnMut(Candidate<'a>) -> bool,
+    ) {
+        set.0.resize_with(self.batches.len(), Vec::new);
+        for (batch, words) in self.batches.iter().zip(&mut set.0) {
+            let len = batch.len();
+            words.resize(len.div_ceil(64), u64::MAX);
+            for (n, word) in words.iter_mut().enumerate() {
+                let mut bits = *word;
+                while bits != 0 {
+                    let bit = bits.trailing_zeros();
+                    let index = n * 64 + bit as usize;
+                    if index >= len {
+                        break;
                     }
-                };
-                Candidate {
-                    writer,
-                    id,
-                    command,
-                    start_us,
-                    batch,
-                    index,
+                    if !keep(batch.candidate(index)) {
+                        *word &= !(1u64 << bit);
+                    }
+                    bits &= bits - 1;
                 }
-            })
-        })
+            }
+        }
+    }
+
+    pub fn candidates(&self) -> impl Iterator<Item = Candidate<'_>> {
+        self.batches
+            .iter()
+            .flat_map(|batch| (0..batch.len()).map(move |index| batch.candidate(index)))
     }
     pub fn iter(&self) -> impl Iterator<Item = EventRef<'_>> {
         self.batches

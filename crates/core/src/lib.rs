@@ -3,7 +3,7 @@ mod packed;
 pub mod paths;
 mod rows;
 use packed::Packed;
-pub use rows::Candidate;
+pub use rows::{Candidate, CandidateSet};
 use zeroize::Zeroizing;
 
 use indicis::{
@@ -211,6 +211,10 @@ fn borrowed_record(event: EventRef<'_>) -> Record {
 }
 
 impl History {
+    /// Visit possible matches, excluding rejected rows on subsequent refinements.
+    pub fn refine<'a>(&'a self, set: &mut CandidateSet, keep: impl FnMut(Candidate<'a>) -> bool) {
+        self.rows.refine(set, keep);
+    }
     pub fn candidates(&self) -> impl Iterator<Item = Candidate<'_>> {
         self.rows.candidates()
     }
