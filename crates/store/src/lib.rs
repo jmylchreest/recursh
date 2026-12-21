@@ -186,9 +186,14 @@ impl Store {
                 Ok(()) => return Ok(file),
                 Err(fs::TryLockError::Error(e)) => return Err(e.into()),
                 Err(_) if start.elapsed() >= budget => return Err(Error::Busy),
-                Err(_) => thread::sleep(Duration::from_millis(
-                    2 + start.elapsed().as_millis().min(12).try_into().unwrap_or(12),
-                )),
+                // Stagger short retries so a burst of writers does not leave
+                // the lock idle for a full backoff interval between commits.
+                Err(_) => {
+                    let delay = 1 + u64::from(getrandom::u32().unwrap_or(1) % 4);
+                    thread::sleep(
+                        Duration::from_millis(delay).min(budget.saturating_sub(start.elapsed())),
+                    );
+                }
             }
         }
     }

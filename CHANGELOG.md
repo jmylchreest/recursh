@@ -35,6 +35,7 @@
 
 ### Fixed
 
+- Stagger journal lock retries to reduce skipped captures during bursts of concurrent writes.
 - Aurora keeps its animation timing while you preview or save picker settings. Changing motion starts the new effect.
 - Recheck peer access before accepting or copying commands. Refresh fuzzy matches after history changes in the host chooser.
 - Use the first PowerShell executable match when several Recursh installations are on PATH.
