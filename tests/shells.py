@@ -55,6 +55,8 @@ for shell, argv, setup in [
         command("echo after")
         command("echo password=synthetic")
         command("printf 'CAPTURE-%s:%s\\n' DONE $RECURSH_SKIPPED", b"CAPTURE-DONE:")
+        # The marker is emitted before the prompt hook finishes its keyring read.
+        command(None)
         rows = subprocess.check_output([binary, "history", "--json"], env=env)
         history = {r["command"]: r for r in map(json.loads, rows.splitlines())}
         assert "echo synthe" not in history, history
