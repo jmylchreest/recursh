@@ -200,7 +200,9 @@ fn local_until_enrolled_then_automatic_and_revocable() {
     assert!(b.run(Operation::Revoke(c.pin())).is_err());
     let mut live =
         recursh_store::LiveHistory::new(&b.store, &b.id, &b.key, Some(b.dir.clone())).unwrap();
+    assert!(!live.dialog_stale().unwrap());
     a.run(Operation::Revoke(b.pin())).unwrap();
+    assert!(live.dialog_stale().unwrap());
     assert!(live.refresh().is_err());
     assert!(b.run(Operation::Sync).is_err());
     c.run(Operation::Sync).unwrap();

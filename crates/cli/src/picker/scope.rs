@@ -159,7 +159,7 @@ impl Screen {
                     }
                     Input::Refresh => {
                         focus = matches.get(selected).copied().cloned();
-                        live.refresh()?;
+                        self.refresh_history(live)?;
                         continue 'refresh;
                     }
                     Input::Key(key) => key,

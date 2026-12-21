@@ -297,6 +297,20 @@ impl Screen {
         }
         Ok(false)
     }
+    fn apply_paste(
+        &mut self,
+        query: &mut String,
+        text: &str,
+        selected: &mut usize,
+        confirm: &mut bool,
+    ) {
+        self.query_state = QueryState::Editing;
+        self.editor.paste(query, text);
+        self.pulse(Pulse::Edit);
+        *selected = 0;
+        *confirm = false;
+    }
+
     fn adopt_recall(&mut self, hit: Option<&recursh_core::EventRef<'_>>, query: &mut String) {
         if let Some(cmd) = self.recalled(hit) {
             cmd.clone_into(query);
@@ -1005,28 +1019,22 @@ pub fn pick(
             selected = index.unwrap_or_default();
         }
         selected = selected.min(rows.len().saturating_sub(1));
-        let key = screen.browse(
-            live,
-            (&rows, &query, &view, all),
-            &mut selected,
-            &mut confirm,
-            &mut deadline,
-        )?;
+        let data = (&rows[..], query.as_str(), &view, all);
+        let key = screen.browse(live, data, &mut selected, &mut confirm, &mut deadline)?;
         if key.is_some() {
             screen.adopt_recall(rows.get(selected), &mut query);
         }
-        if let Some(Event::Paste(text)) = key {
-            screen.query_state = QueryState::Editing;
-            screen.editor.paste(&mut query, &text);
-            screen.pulse(Pulse::Edit);
-            selected = 0;
-            confirm = false;
-            continue;
-        }
-        let Some(Event::Key(k)) = key else {
-            anchor = rows.get(selected).map(identity);
-            screen.refresh_history(live)?;
-            continue;
+        let k = match key {
+            Some(Event::Key(k)) => k,
+            Some(Event::Paste(text)) => {
+                screen.apply_paste(&mut query, &text, &mut selected, &mut confirm);
+                continue;
+            }
+            _ => {
+                anchor = rows.get(selected).map(identity);
+                screen.refresh_history(live)?;
+                continue;
+            }
         };
         let edit = widget
             && screen.editor.at == query.len()
@@ -1075,6 +1083,13 @@ pub fn pick(
                     }
                     screen.pulse(Pulse::Select);
                     screen.animate()?;
+                    // The peer roster can change between polling and acceptance.
+                    if live.dialog_stale()? {
+                        confirm = false;
+                        screen.refresh_history(live)?;
+                        selected = 0;
+                        continue;
+                    }
                     return Ok(Some(command.to_owned()));
                 }
             }

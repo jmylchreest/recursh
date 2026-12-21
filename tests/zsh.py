@@ -506,6 +506,24 @@ def exercise(root):
         assert b"\x1b[48;2;" not in command("recursh recap --demo")
         config.write_text('[ui]\nstyle="expanded"\n')
         command("export COLORTERM=truecolor")
+        config.write_text('[ui]\nstyle="compact"\ntheme="plain"\n')
+        # A new import can move previously rejected rows to different positions.
+        send("chooserrefresh\x12")
+        expect("No matching commands")
+        send("\x0f")
+        expect("Scope > ")
+        fixture = Path(root) / "chooser.ndjson"
+        fixture.write_text(json.dumps(dict(id="chooser", command="echo chooserrefresh",
+            cwd="/work", hostname="chooserhost", timestamp="2025-01-01T00:00:00Z",
+            duration_ns=1000, exit=0)) + "\n")
+        cli("import", "atuin", fixture)
+        expect("@chooserhost")
+        send("\x1b")
+        expect("(chooserhost): chooserrefresh")
+        send("\x07")
+        expect("READY> ")
+        send("\x15\r")
+        expect("READY> ")
         for style in ("inline", "compact"):
             config.write_text(f'[ui]\nstyle="{style}"\nmotion="off"\n')
             capture("echo older-quiet")
