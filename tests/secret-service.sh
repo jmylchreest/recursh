@@ -38,4 +38,8 @@ env -i PATH=/usr/bin:/bin HOME="$root" TMPDIR="$root" XDG_RUNTIME_DIR="$root" \
     RECURSH_SCOPE=local "$1" search --shared shared-example | grep shared-example
     "$1" status | grep -E "Secret Service +unlocked"
     python3 "$2" "$1"
-' _ "$bin" "$shells"
+    if [[ -n $3 ]]; then
+        export PATH="$(dirname "$1"):$PATH" XDG_STATE_HOME="$HOME/powershell"
+        "$3" -NoProfile -File "$(dirname "$2")/powershell.ps1"
+    fi
+' _ "$bin" "$shells" "${2:-}"

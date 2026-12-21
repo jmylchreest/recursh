@@ -1,6 +1,6 @@
 # PowerShell 7 and PSReadLine
 if (-not (Get-Module PSReadLine)) { return }
-$global:RecurshPath = (Get-Command recursh -CommandType Application).Source
+$global:RecurshPath = (Get-Command recursh -CommandType Application | Select-Object -First 1).Source
 & $global:RecurshPath __hook initialize
 if ($LASTEXITCODE -ne 0) { return }
 $env:RECURSH_SESSION = [guid]::NewGuid().ToString()
