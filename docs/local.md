@@ -10,7 +10,7 @@ Type `par` and Recursh can suggest `paru -Syyu` if you have used it before. Acce
 - Bash uses ble.sh 0.4 or later for inline suggestions. Load it before `recursh init bash`.
 - Fish keeps its native inline suggestions. Alt-R uses Recursh in Fish, Bash, Zsh and the optional PowerShell integration.
 
-Recursh matches the input as a literal prefix, including case. Each execution adds weight, with more weight for recent uses. The latest execution breaks ties. Failed commands, multiline commands and leading spaces are excluded. Scope and host preferences apply. Suggestions use a short-lived process and can time out on large histories.
+Recursh matches the input as a literal prefix, including case. Each execution adds weight, with more weight for recent uses. The latest execution breaks ties. Failed commands, multiline commands and leading spaces are excluded. Scope and host preferences apply. Suggestions use a short-lived process with a one-second timeout. Unpaired global searches without host filters use an encrypted prefix index. Paired, restored and host-filtered histories use the full search view.
 
 Set `RECURSH_AUTOSUGGEST=0` before initialisation to skip automatic plugin registration. Use `--no-bind` to leave key bindings alone. Your shell and other plugins can still suggest commands from their own history.
 

@@ -1,6 +1,6 @@
 # Local measurements
 
-Linux release builds, 21 December 2026. These synthetic runs used a shared machine. They measure local functions, excluding credential lookup, process startup and terminal painting. The OS page cache was not flushed.
+Linux release builds, 21 December 2026. These synthetic runs used a shared machine. Unless stated otherwise, they measure local functions, excluding credential lookup, process startup and terminal painting. The OS page cache was not flushed.
 
 ## Search
 
@@ -37,3 +37,24 @@ The upstream benchmark is in [Indicis issue #3](https://github.com/jmylchreest/i
 Use `cargo test --release -p recursh-store --test scale timeline -- --ignored --nocapture` for the separate 100,000-row test with per-record durable writes. Override the count with `RECURSH_BENCH_ROWS`. This exercises the storage API, not the whole shell hook.
 
 In a separate 100k run with the original layered merge, the storage API took 19.7 ms p95 per durable append. Reopening took 719 ms. Warm p95 was 0.177 ms. The run took about 15 minutes, dominated by synchronous writes. Do not compare those absolute numbers with the bulk-loaded million-row case as a scaling ratio.
+
+## Shell suggestions and the interactive picker
+
+On Linux, build the release binary and run the benchmark under a disposable session keyring.
+
+```sh
+cargo build --release --locked --bin recursh
+RECURSH_BENCH_BIN="$PWD/target/release/recursh" keyctl session - cargo test --release --locked -p recursh-store --lib suggestion_latency -- --ignored --nocapture
+```
+
+These medians include process startup, key lookup and output. Each cell covers ten calls on a warm synthetic journal with 10,000 distinct commands. The wide prefix matches all executions. The narrow prefix matches commands beginning with `echo synthetic 999`.
+
+| Executions | Wide before | Wide indexed | Narrow before | Narrow indexed | Miss indexed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 27 ms | 11 ms | 24 ms | 8 ms | 8 ms |
+| 100,000 | 234 ms | 61 ms | 209 ms | 52 ms | 53 ms |
+| 1,000,000 | timeout | 555 ms | timeout | 472 ms | 473 ms |
+
+All 30 original million-row calls reached the one-second deadline. All 30 indexed calls completed. The fast path still reads and hashes the committed source. A cold index build can exceed the deadline.
+
+The 100,000-command Zsh navigation trial measured 20.52 ms median query edits and 0.11 ms p95 navigation. Its broad query matches most commands. A bitmap skips rejected rows as fuzzy queries narrow. Indicis 0.0.4 handles literal lookup. Its edit-distance matching cannot safely prune ordered subsequences such as `gst` in `git status`.

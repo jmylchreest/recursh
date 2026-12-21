@@ -15,7 +15,7 @@ For shipped features, see the [changelog](../CHANGELOG.md). Use synthetic histor
 - [ ] Show execution counts, success rate, timing and origin in expanded search. Keep inline search compact.
 - [ ] Test Ctrl-S for switching search modes, including terminal flow control. Explore Ctrl-Y for copy and Ctrl-X for a removal preview with confirmation.
 - [ ] Measure input lighting over SSH and terminal multiplexers. Measure output costs before adding graphics protocols. Keep history and hostnames out of graphics payloads.
-- [ ] Test live PowerShell and macOS Keychain sessions.
+- [ ] Test interactive PowerShell editing and macOS Keychain sessions. CI checks PowerShell bindings, capture and suggestions on Linux.
 - [ ] Add Windows credential storage, file locking, terminal support and release tests.
 
 ## Privacy, sync and recovery
