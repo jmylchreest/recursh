@@ -12,9 +12,11 @@ recursh history --limit 5 --json
 recursh stats top --local
 ```
 
+Ctrl-R searches the full history in scope and shows up to 10,000 matches. Each edit searches that history again, so narrowing the query can surface older commands. The standalone picker and `recursh search` default to 20 results. Use `recursh search --limit 100` to see more.
+
 Search applies filters before selecting the newest occurrence of each command. Use `--all` for repeats. History always includes repeats. Stats counts executions by exact command.
 
-The standalone picker prints your selection. The shell widget inserts it for editing. Press Enter twice to confirm a multiline command. Ctrl-U clears the query. Ctrl-N and Ctrl-P move through matches. Escape, Ctrl-C and Ctrl-G cancel.
+The standalone picker prints your selection. The shell widget inserts it for editing. Press Enter twice to confirm a multiline command. Ctrl-U clears the query. Press Ctrl-R again for an older match or Ctrl-S for a newer one. Ctrl-P moves up and Ctrl-N moves down. Ctrl-O switches between local and shared history. Ctrl-D toggles repeats. Escape, Ctrl-C and Ctrl-G cancel.
 
 The picker checks for new commits every 200 ms. Local updates add new records to the open index. A change in the shared directory triggers a full verification and reload. Locking or purging invalidates an open view. Printed results are snapshots.
 
@@ -43,14 +45,21 @@ Create `config.toml` in the config directory shown by `recursh status --verbose`
 scope = "global" # global or local
 
 [ui]
-style = "compact" # compact or expanded
-theme = "aurora" # aurora or plain
+style = "compact" # compact, inline or expanded
+position = "above" # above or below
+prompt = "({host}): "
+context = "none" # none, host or host-age
+theme = "terminal" # terminal, aurora or plain
 motion = "subtle" # off, subtle or ambient
 ```
 
 Global search includes eligible peers after pairing. Use `--local` or `--shared` for one command. Flags override `RECURSH_SCOPE`, which overrides the file. Set `RECURSH_UI` to override the initial picker style. Without a preference the widget starts compact and the standalone picker starts expanded.
 
-Aurora briefly lights the input on edits and live updates. Ambient keeps a gentle shimmer running. Off keeps static colours. Plain disables the effect. Terminals without advertised true colour and sessions with `NO_COLOR` use plain input.
+Compact shows one match above the query. Tab expands the list with the newest match closest to the prompt. Set `position = "below"` to put the prompt first. Use `style = "inline"` for a single line.
+
+The prompt accepts literal text, `{host}` and `{scope}`. The selected host takes up to 12 columns and defaults to `recursh` when unknown. For a fixed prefix, try `prompt = "(recursh): "` and `context = "host-age"`. This puts the host and age on the right when space permits in compact and inline views.
+
+The default theme uses terminal colours with bold selection and dim details. Aurora briefly lights the input on edits and live updates. Ambient keeps a gentle shimmer running. Off keeps static colours. Plain disables the effect. Terminals without advertised true colour and sessions with `NO_COLOR` use plain input.
 
 ## Capture
 

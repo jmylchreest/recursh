@@ -2,10 +2,10 @@
 
 Choose one package. Both provide `recursh` and conflict with each other. Neither edits your shell configuration.
 
-- `paru -S recursh-bin` installs the x86-64 Linux binary from a GitHub release. The release workflow pins the archive checksum and publishes the recipe after the release succeeds.
 - `paru -S recursh-git` builds the latest `main` on x86-64 or aarch64 with Rust 1.97 or newer. Rebuild to pick up new commits. The build computes the version from the workspace version, commit count and short hash.
+- `paru -S recursh-bin` installs the x86-64 Linux binary from a GitHub release. The release workflow pins the archive checksum and publishes the recipe.
 
-Follow the [shell setup instructions](../../README.md) to enable Ctrl-R.
+Follow the [shell setup instructions](../../README.md#set-up-your-shell) to enable Ctrl-R.
 
 ## Maintaining the recipes
 

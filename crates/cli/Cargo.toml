@@ -20,6 +20,7 @@ toml = { version = "=1.2.3", default-features = false, features = ["serde", "par
 time = { version="=0.3.55",default-features=false,features=["std","parsing"] }
 sha2 = "=0.10.9"
 gethostname = "=1.1.0"
+unicode-segmentation = "=1.14.0"
 unicode-width = "=0.2.3"
 recursh-core.workspace = true
 recursh-store.workspace = true

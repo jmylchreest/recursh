@@ -39,7 +39,7 @@ pub struct Glow {
     start: Instant,
     pulse: Pulse,
     input: String,
-    expanded: bool,
+    row: Option<u16>,
     accent: Rgb,
     width: u16,
     previous: Vec<Rgb>,
@@ -48,7 +48,7 @@ pub struct Glow {
 
 impl Glow {
     pub fn new(ui: &Ui) -> Option<Self> {
-        if ui.theme == Theme::Plain || !crate::color::rgb() {
+        if ui.theme != Theme::Aurora || !crate::color::rgb() {
             return None;
         }
         let light = std::env::var("COLORFGBG")
@@ -64,7 +64,7 @@ impl Glow {
             start: Instant::now(),
             pulse: Pulse::Open,
             input: String::new(),
-            expanded: false,
+            row: None,
             accent: [0; 3],
             width: 0,
             previous: Vec::new(),
@@ -78,16 +78,17 @@ impl Glow {
     pub const fn deadline(&self) -> Option<Instant> {
         self.next
     }
-    pub fn reset(&mut self, input: &str, width: u16, expanded: bool, empty: bool, shared: bool) {
+    pub fn reset(&mut self, input: &str, width: u16, row: Option<u16>, empty: bool, shared: bool) {
+        let width = width.saturating_sub(1);
         input.clone_into(&mut self.input);
-        self.expanded = expanded;
+        self.row = row;
         self.accent = match (empty, shared) {
             (true, _) => [236, 157, 55],
             (false, true) => [56, 198, 180],
             _ => [81, 157, 226],
         };
 
-        self.width = width.saturating_sub(1);
+        self.width = width;
         self.previous.clear();
     }
 
@@ -128,7 +129,11 @@ impl Glow {
         };
         let used = u16::try_from(self.input.width()).unwrap_or(self.width);
         let space = self.width.saturating_sub(used);
-        let tail = if self.expanded { space } else { space.min(2) };
+        let tail = if self.row.is_some() {
+            space
+        } else {
+            space.min(2)
+        };
         let mut changed = false;
         let mut last = None;
         let mut last_color = None;
@@ -145,8 +150,8 @@ impl Glow {
             }
             let col = if i == 0 { 0 } else { used + i - 1 };
             if last != Some(i) {
-                if self.expanded {
-                    queue!(out, MoveTo(col, 1))?;
+                if let Some(row) = self.row {
+                    queue!(out, MoveTo(col, row))?;
                 } else {
                     queue!(out, MoveToColumn(col))?;
                 }
@@ -198,7 +203,7 @@ mod tests {
     fn idle_frames_and_deadlines() -> io::Result<()> {
         for motion in [Motion::Subtle, Motion::Off, Motion::Ambient] {
             let mut glow = Glow::with_palette(motion, false);
-            glow.reset("Recursh > 界", 80, true, false, true);
+            glow.reset("Recursh > 界", 80, Some(0), false, true);
             let mut frame = Vec::new();
             let now = glow.start;
             glow.paint(&mut frame, now)?;

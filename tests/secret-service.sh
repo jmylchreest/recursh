@@ -9,7 +9,7 @@ env -i PATH=/usr/bin:/bin HOME="$root" TMPDIR="$root" XDG_RUNTIME_DIR="$root" \
   dbus-run-session -- bash -eu -c '
     printf synthetic | gnome-keyring-daemon --unlock --components=secrets >/dev/null
     "$1" __hook initialize
-    "$1" status | grep "Secret Service  unlocked"
+    "$1" status | grep -E "Secret Service +unlocked"
     "$1" devices
     "$1" recovery create "$HOME/kit"
     "$1" recovery verify --recovery-key "$HOME/kit"
@@ -17,7 +17,7 @@ env -i PATH=/usr/bin:/bin HOME="$root" TMPDIR="$root" XDG_RUNTIME_DIR="$root" \
     "$1" recovery verify "$HOME/snapshot" --recovery-key "$HOME/kit"
     "$1" lock
     "$1" __hook initialize
-    "$1" status | grep "Secret Service  locked"
+    "$1" status | grep -E "Secret Service +locked"
     "$1" unlock
     export XDG_STATE_HOME="$HOME/owner"
     "$1" __hook initialize
@@ -36,6 +36,6 @@ env -i PATH=/usr/bin:/bin HOME="$root" TMPDIR="$root" XDG_RUNTIME_DIR="$root" \
     test -z "$("$1" search --local shared-example)"
     test -z "$(RECURSH_SCOPE=local "$1" search shared-example)"
     RECURSH_SCOPE=local "$1" search --shared shared-example | grep shared-example
-    "$1" status | grep "Secret Service  unlocked"
+    "$1" status | grep -E "Secret Service +unlocked"
     python3 "$2" "$1"
 ' _ "$bin" "$shells"

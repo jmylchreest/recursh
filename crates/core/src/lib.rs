@@ -95,14 +95,31 @@ pub struct History {
 struct Timeline {
     blocks: Vec<(i64, Segments)>,
     pending: Vec<Record>,
+    staged: Vec<(i64, Segment)>,
 }
 impl Timeline {
-    // https://github.com/jmylchreest/indicis/issues/3
-    // Recursh has already rejected conflicting identities. Avoid asking each older
-    // Indicis layer to search every new key for replacements.
     fn append(&mut self, segment: Segment, newest: i64) -> Result<(), Error> {
-        let mut block = Segments::default();
-        block.append(segment).map_err(|_| Error::Invalid)?;
+        self.staged.push((newest, segment));
+        // Indicis limits each view to 256 layers. Seal full groups independently
+        // so neither large journals nor repeated live refreshes hit that limit.
+        if self.staged.len() == 256 {
+            self.seal()?;
+        }
+        Ok(())
+    }
+    fn seal(&mut self) -> Result<(), Error> {
+        let Some(newest) = self.staged.iter().map(|(time, _)| *time).max() else {
+            return Ok(());
+        };
+        let mut segments = self.staged.drain(..).map(|(_, segment)| segment);
+        let block = if segments.len() == 1 {
+            let mut view = Segments::default();
+            view.append(segments.next().ok_or(Error::Invalid)?)
+                .map_err(|_| Error::Invalid)?;
+            view
+        } else {
+            Segments::from_disjoint(segments).map_err(|_| Error::Invalid)?
+        };
         let at = self.blocks.partition_point(|(t, _)| *t > newest);
         self.blocks.insert(at, (newest, block));
         Ok(())
@@ -119,7 +136,7 @@ impl Timeline {
                 .map_err(|_| Error::Invalid)?;
             self.append(segment, newest)?;
         }
-        Ok(())
+        self.seal()
     }
 }
 fn record(event: &Event) -> Record {
@@ -225,12 +242,16 @@ impl History {
             if keys.is_empty() {
                 continue;
             }
+            let first = rows.is_empty();
             for key in keys {
                 rows.push(
                     self.rows
                         .get(&(key.namespace, key.id))
                         .ok_or(Error::Invalid)?,
                 );
+            }
+            if first {
+                continue;
             }
             // A block's first N distinct matches suffice for the global top N.
             rows.sort_unstable_by_key(|e| (std::cmp::Reverse(e.start_us), &e.writer, &e.id));

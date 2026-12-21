@@ -12,6 +12,15 @@ For a quick edit cycle, run `cargo check --locked` or `cargo run --locked -- --h
 
 On Linux, `./dev shells` runs integration tests in disposable homes with isolated credentials. It needs Python 3, Zsh, Bash, Fish, keyutils, D-Bus and gnome-keyring. Use synthetic history in tests and examples.
 
+Run `./dev navigation` on Linux to measure the release build in a Zsh pseudo-terminal. It imports 10,000 synthetic commands, checks the selected row during key repeats and reversals, and verifies the final shell buffer. Times include widget output up to the selected directory, excluding terminal painting.
+
+To measure index loading and search separately from disk and encryption, run the synthetic history benchmark. It reports the first query and median warm searches in microseconds. Set `RECURSH_BENCH_ROWS` to change the default of 100,000 executions.
+
+```sh
+cargo test --locked --release -p recursh-core --test timeline -- --ignored --nocapture
+RECURSH_BENCH_INTERLEAVED=1 cargo test --locked --release -p recursh-core --test timeline -- --ignored --nocapture
+```
+
 ## Git hooks
 
 Run `./dev hooks` to enable Husky and import project decisions. The CLI test dependency `husky-rs` also sets the local Git hooks path to `.husky` when built. If you manage your own hooks, set `NO_HUSKY_HOOKS=1` before building test targets.

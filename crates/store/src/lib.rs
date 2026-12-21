@@ -420,6 +420,14 @@ impl Store {
     }
 }
 
+#[derive(Default, PartialEq, Eq)]
+struct Revision {
+    end: u64,
+    stamp: Option<std::time::SystemTime>,
+    imported: Option<std::time::SystemTime>,
+    restored: bool,
+}
+
 /// A short-lived search index tied to one unlocked installation.
 pub struct LiveHistory<'a> {
     store: &'a Store,
@@ -427,10 +435,7 @@ pub struct LiveHistory<'a> {
     key: &'a Key,
     dir: Option<PathBuf>,
     cache: Option<PathBuf>,
-    offset: u64,
-    stamp: Option<std::time::SystemTime>,
-    imported: Option<std::time::SystemTime>,
-    restored: bool,
+    revision: Revision,
     history: History,
 }
 impl<'a> LiveHistory<'a> {
@@ -460,10 +465,7 @@ impl<'a> LiveHistory<'a> {
             id,
             key,
             dir,
-            offset: 0,
-            stamp: None,
-            imported: None,
-            restored: false,
+            revision: Revision::default(),
             history: History::default(),
         };
         live.refresh()?;
@@ -480,10 +482,7 @@ impl<'a> LiveHistory<'a> {
         *self = Self::cached(self.store, self.id, self.key, dir, self.cache.clone())?;
         Ok(())
     }
-    /// Read only complete new records. A changed exchange can also remove records.
-    /// # Errors
-    /// Discard this view on any authentication, storage or lock error.
-    pub fn refresh(&mut self) -> Result<bool> {
+    fn revision(&self) -> Result<Revision> {
         self.store.validate(self.id)?;
         let stamp = self
             .dir
@@ -492,7 +491,7 @@ impl<'a> LiveHistory<'a> {
             .transpose()?;
         let restored = self.store.0.join("restored").try_exists()?;
         let end = self.store.end(self.key)?;
-        if self.offset > end {
+        if self.revision.end > end {
             return Err(Error::Changed);
         }
         let imported = match fs::metadata(self.store.0.join("imports-v1")) {
@@ -500,13 +499,34 @@ impl<'a> LiveHistory<'a> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.into()),
         };
-        let rebuild = self.imported != imported || self.stamp != stamp || self.restored != restored;
-        if !rebuild && end == self.offset {
+        Ok(Revision {
+            end,
+            stamp,
+            imported,
+            restored,
+        })
+    }
+    /// Check for changes without invalidating borrowed search results.
+    /// # Errors
+    /// As with refresh, discard the view if validation fails.
+    pub fn changed(&self) -> Result<bool> {
+        Ok(self.revision()? != self.revision)
+    }
+    /// Read only complete new records. A changed exchange can also remove records.
+    /// # Errors
+    /// Discard this view on any authentication, storage or lock error.
+    pub fn refresh(&mut self) -> Result<bool> {
+        let next = self.revision()?;
+        if next == self.revision {
             return Ok(false);
         }
+        let end = next.end;
+        let rebuild = next.imported != self.revision.imported
+            || next.stamp != self.revision.stamp
+            || next.restored != self.revision.restored;
         if rebuild {
             self.history = History::default();
-            self.offset = 0;
+            self.revision.end = 0;
             self.store.restored(self.key, &mut self.history)?;
             self.store.imported(self.key, &mut self.history)?;
             if let Some(dir) = &self.dir {
@@ -514,22 +534,20 @@ impl<'a> LiveHistory<'a> {
                     .include_shared(self.id, self.key, dir, &mut self.history)?;
             }
         }
-        if self.offset == 0
+        if self.revision.end == 0
             && end > 0
             && let Some(path) = &self.cache
         {
             self.store
                 .load_blocks(self.id, self.key, end, path, &mut self.history)?;
         } else {
-            self.store.visit(self.key, self.offset, end, |event| {
-                Ok(self.history.insert(event)?)
-            })?;
+            self.store
+                .visit(self.key, self.revision.end, end, |event| {
+                    Ok(self.history.insert(event)?)
+                })?;
         }
         self.store.validate(self.id)?;
-        self.offset = end;
-        self.stamp = stamp;
-        self.imported = imported;
-        self.restored = restored;
+        self.revision = next;
         Ok(true)
     }
 }

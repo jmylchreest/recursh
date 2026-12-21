@@ -13,6 +13,48 @@ import termios
 import time
 
 
+def navigation(root, cli, send, expect):
+    """Drive the real widget across viewport boundaries with a full result set."""
+    path = Path(root) / "navigation.ndjson"
+    with path.open("w") as out:
+        for i in range(10000):
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1700000000 - i))
+            print(json.dumps(dict(id=str(i), command=f"echo bench-{i:05}",
+                                  cwd=f"/row-{i:05}", hostname="test-host",
+                                  timestamp=stamp, duration_ns=1000, exit=0)), file=out)
+    assert b"Imported 10000" in cli("import", "atuin", path)
+    send("bench-\x12\t")
+    expect("/row-00000")
+    down, up = "\x1b[B", "\x1b[A"
+    timings = []
+    for i in range(1, 41):
+        start = time.monotonic()
+        send(up)
+        expect(f"/row-{i:05}")
+        timings.append(1000 * (time.monotonic() - start))
+    timings.sort()
+    print(f"10k matches: p50 {timings[19]:.2f} ms, p95 {timings[37]:.2f} ms")
+    for keys, end in [(up * 80, 120), (down * 80, 40)]:
+        start = time.monotonic()
+        send(keys)
+        output = expect(f"/row-{end:05}")
+        print(f"80 arrows: {(time.monotonic()-start)*1000:.2f} ms, {len(output)} bytes")
+    start = time.monotonic()
+    for step in range(60):
+        time.sleep(max(0, start + step / 60 - time.monotonic()))
+        send(up if step < 30 else down)
+        expect(f"/row-{41 + step if step < 30 else 99 - step:05}")
+    print(f"60 paced arrows with reversal: {(time.monotonic()-start)*1000:.2f} ms")
+    send("\x12")
+    expect("/row-00041")
+    send("\x13")
+    expect("/row-00040")
+    send(down * 70 + up * 7 + "\r")
+    expect("READY> echo bench-00007")
+    send("\x03")
+    expect("READY> ")
+
+
 def exercise(root):
     binary = Path(sys.argv[1]).resolve()
     env = dict(HOME=root, XDG_STATE_HOME=root, TERM="xterm",
@@ -56,6 +98,9 @@ def exercise(root):
         result = expect("READY> ")
         assert b"unlocked" in cli("status"), result
         command('eval "$(recursh init zsh)"')
+        if "--navigation" in sys.argv:
+            navigation(root, cli, send, expect)
+            return
         command("echo synthetic-needle")
         command("false")
         assert b"status=1" in command('echo status=$?')
@@ -76,7 +121,7 @@ def exercise(root):
         assert len(cli("search", "--success", "needle echo").splitlines()) == 1
         assert b"synthetic-needle" in cli("stats", "top")
         send("\x12")
-        expect("Recursh >")
+        expect("):")
         send("needle\t")
         expect("\x1b[?1049h")
         expect("local distinct")
@@ -84,18 +129,18 @@ def exercise(root):
         expect("local all")
         send("\t")
         expect("\x1b[?1049l")
-        expect("Recursh > needle")
+        expect("): needle")
         send("\r")
         expect("READY> echo synthetic-needle")
         send("\x03")
         expect("READY> ")
         assert cli("history", "--json").count(b"synthetic-needle") == 1
         send("\x12")
-        expect("Recursh >")
+        expect("):")
         send("\x1b")
         expect("READY> ")
         send("\x12")
-        expect("Recursh >")
+        expect("):")
         send("lineone\r")
         expect("Multiline command")
         send("\x1b")
@@ -109,12 +154,12 @@ def exercise(root):
                            input="\0".join(fields).encode(), check=True)
 
         send("freshmarker\x12")
-        expect("Recursh > freshmarker")
         expect("No matching commands")
+        expect("(recursh): freshmarker")
         capture("echo freshmarker-one")
         expect("echo freshmarker-one")
         capture("echo freshmarker-two")
-        expect("other  2/2")
+        expect("echo freshmarker-one")
         send("\t")
         expect("echo freshmarker-two")
         expect("echo freshmarker-one")
@@ -126,6 +171,17 @@ def exercise(root):
         assert cli("history", "--json") == cli("search", "--all", "--json")
         config = Path(root) / ".config/recursh/config.toml"
         config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text('[ui]\nstyle="inline"\nposition="below"\nprompt="find> "\ncontext="host-age"\n')
+        send("freshmarker\x12")
+        expect("find> freshmarker")
+        expect("echo freshmarker-two")
+        expect("other")
+        send("\t\x1b[B")
+        expect("> echo freshmarker-one")
+        send("\x07")
+        expect("READY> freshmarker")
+        send("\x03")
+        expect("READY> ")
         config.write_text('[search]\nscope="local"\n[ui]\nstyle="expanded"\n')
         send("\x12")
         expect("\x1b[?1049h")
@@ -162,6 +218,7 @@ def exercise(root):
         assert b"DEMO" not in html[:1500]
         assert cli("recap", "--year", "1900", "--export") == b""
         assert b"\x1b[48;2;" not in command("recursh recap --demo")
+        config.write_text('[ui]\nstyle="expanded"\ntheme="aurora"\n')
         command("export COLORTERM=truecolor")
         send("\x12")
         expect("\x1b[48;2;")

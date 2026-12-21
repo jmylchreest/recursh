@@ -457,16 +457,16 @@ fn read_history(action: Action, store: &Store, id: &Identity) -> Result<()> {
             let q = view.filters.parse("")?;
             let rows = history.top(view.limit as usize, |e| view.matches(e, &q));
             check()?;
-            for (command, count) in rows {
-                if view.json {
+            if view.json {
+                for (command, count) in rows {
                     writeln!(
                         out,
                         "{}",
                         serde_json::json!({"command":command,"count":count})
                     )?;
-                } else {
-                    writeln!(out, "{count:>6}  {}", display(command))?;
                 }
+            } else {
+                console::counts(&mut out, &rows)?;
             }
             return Ok(());
         }
@@ -496,12 +496,12 @@ fn read_history(action: Action, store: &Store, id: &Identity) -> Result<()> {
     } else {
         let rows = view.results(history, &query, all)?;
         check()?;
-        for e in rows {
-            if view.json {
+        if view.json {
+            for e in rows {
                 writeln!(out, "{}", serde_json::to_string(e)?)?;
-            } else {
-                writeln!(out, "{}", console::line(e))?;
             }
+        } else {
+            console::events(&mut out, &rows)?;
         }
     }
     Ok(())

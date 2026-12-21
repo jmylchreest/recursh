@@ -93,3 +93,33 @@ fn merge_disjoint_blocks_with_ties_repeats_and_filters() {
     let hits = h.recent("echo", 5, true, |e| e.exit == 0).unwrap();
     assert!(hits == expected[..5]);
 }
+
+#[test]
+fn result_limit_does_not_bound_history_or_live_updates() {
+    let mut history = History::default();
+    let mut old = row("a", "old", 0, 0);
+    old.command = "echo oldest".into();
+    history.insert(old).unwrap();
+    for i in 1..=10_000 {
+        let mut event = row("b", &i.to_string(), i, 0);
+        event.command = format!("echo recent-{i}");
+        history.insert(event).unwrap();
+    }
+    let visible = history.recent("", 10_000, true, |_| true).unwrap();
+    assert_eq!(visible.len(), 10_000);
+    assert_eq!(visible.last().unwrap().start_us, 1);
+    let hits = history.recent("oldest", 1, true, |_| true).unwrap();
+    assert_eq!(hits[0].id, "old");
+    let mut live = row("c", "live", 10_001, 1);
+    live.command = "echo oldest".into();
+    history.insert(live).unwrap();
+    let hits = history.recent("oldest", 1, true, |_| true).unwrap();
+    assert_eq!(hits[0].id, "live");
+    let hits = history.recent("oldest", 1, true, |e| e.exit == 0).unwrap();
+    assert_eq!(hits[0].id, "old");
+    let hits = history.recent("oldest", 2, false, |_| true).unwrap();
+    assert_eq!(
+        hits.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+        ["live", "old"]
+    );
+}

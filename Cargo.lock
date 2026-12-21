@@ -1157,8 +1157,8 @@ dependencies = [
 
 [[package]]
 name = "indicis"
-version = "0.0.1"
-source = "git+https://github.com/jmylchreest/indicis?rev=0060d6baf5f2993e9a5a60e7f52f3450702b01a0#0060d6baf5f2993e9a5a60e7f52f3450702b01a0"
+version = "0.0.2"
+source = "git+https://github.com/jmylchreest/indicis?rev=0dfe21576aaa99330ffbba9a301dd4e0541ad3f0#0dfe21576aaa99330ffbba9a301dd4e0541ad3f0"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -1766,6 +1766,7 @@ dependencies = [
  "sha2 0.10.9",
  "time",
  "toml 1.2.3+spec-1.1.0",
+ "unicode-segmentation",
  "unicode-width",
  "wait-timeout",
  "zeroize",

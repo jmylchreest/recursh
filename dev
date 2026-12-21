@@ -20,6 +20,12 @@ case "${1:-help}" in
     shift
     exec cargo run --quiet --locked --bin recursh -- recap --demo "$@"
     ;;
+  navigation)
+    cargo build --release --locked --bin recursh
+    export TMPDIR="${TMPDIR:-$PWD/target}"
+    mkdir -p "$TMPDIR"
+    exec keyctl session - python3 tests/zsh.py "${CARGO_TARGET_DIR:-target}/release/recursh" --navigation
+    ;;
   shells)
     for tool in keyctl python3 zsh fish dbus-run-session gnome-keyring-daemon; do
       command -v "$tool" >/dev/null || { echo "Missing test dependency: $tool" >&2; exit 1; }
@@ -36,6 +42,7 @@ case "${1:-help}" in
   hooks    Set up Husky and import shared Aide decisions
   check    Check formatting, lint and run the Rust tests
   demo     Preview synthetic history (accepts --plain, --html or --export)
+  navigation   Test key repeat with 10,000 synthetic Zsh matches
   shells   Exercise Zsh, Bash, Fish and a disposable Linux keyring'
     ;;
   *)

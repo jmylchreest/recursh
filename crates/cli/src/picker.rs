@@ -1,4 +1,5 @@
 mod glow;
+use crate::config::{ContextLabel, Position, Style, Theme, Ui};
 use crate::{View, console};
 use anyhow::{Result, ensure};
 use crossterm::{
@@ -6,6 +7,10 @@ use crossterm::{
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute,
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
+};
+use crossterm::{
+    cursor::{MoveDown, MoveUp},
+    queue,
 };
 use glow::{Glow, Pulse};
 use recursh_core::display;
@@ -21,11 +26,19 @@ struct Screen {
     tty: File,
     expanded: bool,
     glow: Option<Glow>,
+    ui: Ui,
+    style: Style,
+    styled: bool,
+    two_lines: bool,
+    cursor: u16,
+    lines: Vec<String>,
 }
 impl Drop for Screen {
     fn drop(&mut self) {
         if self.expanded {
             let _ = execute!(self.tty, LeaveAlternateScreen);
+        } else {
+            let _ = self.clear_preview();
         }
         let _ = execute!(
             self.tty,
@@ -49,6 +62,31 @@ pub fn clip(text: &str, width: u16) -> String {
         .collect()
 }
 impl Screen {
+    fn open(widget: bool) -> Result<Self> {
+        let tty = OpenOptions::new().write(true).open("/dev/tty")?;
+        let config = crate::config::Config::load()?;
+        let style = config.style(widget)?;
+        terminal::enable_raw_mode()?;
+        let mut screen = Self {
+            tty,
+            expanded: false,
+            glow: Glow::new(&config.ui),
+            styled: config.ui.theme != Theme::Plain
+                && std::env::var_os("NO_COLOR").is_none()
+                && std::env::var("TERM").is_ok_and(|term| !matches!(term.as_str(), "" | "dumb")),
+            style,
+            ui: config.ui,
+            two_lines: false,
+            cursor: 0,
+            lines: Vec::new(),
+        };
+        execute!(screen.tty, Hide)?;
+        if style == Style::Expanded {
+            screen.toggle()?;
+        }
+        Ok(screen)
+    }
+
     fn pulse(&mut self, pulse: Pulse) {
         if let Some(glow) = &mut self.glow {
             glow.trigger(pulse);
@@ -59,6 +97,7 @@ impl Screen {
             let mut changes = Vec::new();
             glow.paint(&mut changes, Instant::now())?;
             if !changes.is_empty() {
+                queue!(changes, MoveToColumn(self.cursor))?;
                 self.tty.write_all(&changes)?;
                 self.tty.flush()?;
             }
@@ -69,37 +108,115 @@ impl Screen {
         if self.expanded {
             execute!(self.tty, LeaveAlternateScreen)?;
         } else {
+            self.clear_preview()?;
+            self.lines.clear();
             execute!(self.tty, EnterAlternateScreen)?;
         }
         self.expanded = !self.expanded;
         self.pulse(Pulse::Open);
         Ok(())
     }
-    fn inline(
-        &mut self,
-        rows: &[&recursh_core::Event],
-        input: &str,
-        selected: usize,
-        confirm: bool,
-        w: u16,
-    ) -> Result<()> {
-        let mut frame = Vec::new();
-        execute!(frame, MoveToColumn(0), Clear(ClearType::CurrentLine))?;
-        if let Some(glow) = &mut self.glow {
-            glow.paint(&mut frame, Instant::now())?;
+
+    fn clear_preview(&mut self) -> Result<()> {
+        if self.two_lines {
+            if self.ui.position == Position::Below {
+                execute!(self.tty, MoveDown(1))?;
+            }
+            execute!(self.tty, Clear(ClearType::CurrentLine), MoveUp(1))?;
+            self.two_lines = false;
+        }
+        Ok(())
+    }
+
+    fn preview(&mut self, frame: &mut Vec<u8>, result: &str) -> Result<()> {
+        if !self.two_lines {
+            frame.extend_from_slice(b"\r\n");
+            self.two_lines = true;
+        } else if self.ui.position == Position::Below {
+            queue!(frame, MoveDown(1))?;
+        }
+        if self.ui.position == Position::Above {
+            queue!(frame, MoveUp(1))?;
+        }
+        queue!(frame, MoveToColumn(0), Clear(ClearType::CurrentLine))?;
+        frame.extend_from_slice(result.as_bytes());
+        if self.ui.position == Position::Above {
+            queue!(frame, MoveDown(1))?;
         } else {
-            write!(frame, "{}", clip(&format!("{input}  "), w))?;
+            queue!(frame, MoveUp(1))?;
         }
-        if !confirm {
-            let result = rows.get(selected).map_or_else(
-                || "No matching commands".to_owned(),
-                |e| format!("{}  {}  {}/{}", e.command, e.host, selected + 1, rows.len()),
+        Ok(())
+    }
+
+    fn line(&mut self, frame: &mut Vec<u8>, y: u16, text: String) -> Result<()> {
+        let old = &mut self.lines[usize::from(y)];
+        if *old != text {
+            queue!(frame, MoveTo(0, y), Clear(ClearType::CurrentLine))?;
+            frame.extend_from_slice(text.as_bytes());
+            *old = text;
+        }
+        Ok(())
+    }
+
+    fn list(
+        &mut self,
+        frame: &mut Vec<u8>,
+        rows: &[&recursh_core::Event],
+        selected: usize,
+        scope: &str,
+        (w, h): (u16, u16),
+    ) -> Result<()> {
+        let above = self.ui.position == Position::Above;
+        let y = |offset| if above { h - 1 - offset } else { offset };
+        if self.lines.len() != usize::from(h) {
+            queue!(frame, Clear(ClearType::All))?;
+            self.lines = vec![String::new(); usize::from(h)];
+        }
+        let height = if h >= 5 { h - 3 } else { h - 1 };
+        let first = selected
+            .saturating_add(1)
+            .saturating_sub(usize::from(height));
+        for offset in 0..height {
+            let i = first + usize::from(offset);
+            let text = if let Some(e) = rows.get(i) {
+                let marker = if i == selected { "> " } else { "  " };
+                let text = clip(&format!("{marker}{}", e.command), w);
+                if i == selected && self.styled {
+                    format!("\x1b[1m{text}\x1b[0m")
+                } else {
+                    text
+                }
+            } else if i == 0 {
+                clip("No matching commands", w)
+            } else {
+                String::new()
+            };
+            self.line(frame, y(offset + 1), text)?;
+        }
+        if h >= 5 {
+            let help = clip(
+                &format!(
+                    "{scope}  Tab compact  ^R older  ^S newer  ^O scope  ^D repeats  Enter select  Esc cancel"
+                ),
+                w,
             );
-            let used = u16::try_from(input.width())?.saturating_add(2);
-            write!(frame, "{}", clip(&result, w.saturating_sub(used)))?;
+            self.line(frame, y(h - 1), dim(help, self.styled))?;
+            let details = rows.get(selected).map_or_else(String::new, |e| {
+                clip(
+                    &format!(
+                        "{}  {}  {} ms  exit {}  {}",
+                        e.host,
+                        console::age(e.start_us),
+                        e.duration_us / 1000,
+                        e.exit,
+                        e.logical
+                    ),
+                    w,
+                )
+            });
+            self.line(frame, y(h - 2), dim(details, self.styled))?;
         }
-        self.tty.write_all(&frame)?;
-        self.tty.flush()?;
+        queue!(frame, MoveTo(0, y(0)))?;
         Ok(())
     }
 
@@ -113,123 +230,189 @@ impl Screen {
         confirm: bool,
     ) -> Result<()> {
         let (w, h) = terminal::size()?;
+        let h = h.max(1);
         let scope = scope_label(shared, all);
-        let input = if confirm && !self.expanded {
-            "Multiline command. Enter again to select, Esc to cancel.".to_owned()
-        } else if self.expanded {
-            format!("Recursh > {query}")
-        } else {
-            format!("Recursh > {}", clip(query, w / 3))
-        };
-        let input = clip(&input, w);
-        if let Some(glow) = &mut self.glow {
-            glow.reset(&input, w, self.expanded, rows.is_empty(), shared);
-        }
-        if !self.expanded {
-            return self.inline(rows, &input, selected, confirm, w);
-        }
-        let height = usize::from(h.saturating_sub(5));
-        let first = selected.saturating_add(1).saturating_sub(height);
-        let mut frame = Vec::new();
-        execute!(frame, Clear(ClearType::All), MoveTo(0, 0))?;
-        write!(
-            frame,
-            "{}",
+        let hit = rows.get(selected).copied();
+        let input = if confirm {
             clip(
-                &format!("RECURSH    {scope}    {} results    live", rows.len()),
-                w
+                "Multiline command. Enter again to select, Esc to cancel.",
+                w,
             )
-        )?;
-        if let Some(glow) = &mut self.glow {
-            glow.paint(&mut frame, Instant::now())?;
         } else {
-            execute!(frame, MoveTo(0, 1))?;
-            write!(frame, "{input}")?;
-        }
-        if rows.is_empty() && h >= 6 {
-            execute!(frame, MoveTo(0, 3))?;
-            write!(frame, "{}", clip("  No matching commands", w))?;
-        }
-        for (i, e) in rows.iter().skip(first).take(height).enumerate() {
-            let row = u16::try_from(i)? + 3;
-            execute!(frame, MoveTo(0, row))?;
-            let active = i + first == selected;
-            let marker = if active { ">" } else { " " };
-            let line = if w < 58 {
-                display(&e.command)
-            } else {
-                console::line(e)
-            };
-            let text = clip(&format!("{marker} {line}"), w);
-            if active {
-                write!(frame, "\x1b[7m{text}\x1b[0m")?;
-            } else {
-                write!(frame, "{text}")?;
+            prompt(&self.ui, hit.map_or("", |e| &e.host), scope, query, w)
+        };
+        self.cursor = u16::try_from(input.width())?;
+        let mut frame = Vec::new();
+        queue!(frame, Hide)?;
+        let mut inline = String::new();
+        if self.expanded {
+            self.list(&mut frame, rows, selected, scope, (w, h))?;
+        } else if self.style != Style::Inline && h > 1 {
+            self.preview(&mut frame, &result(hit, w, self.ui.context, self.styled))?;
+        } else {
+            self.clear_preview()?;
+            if !confirm {
+                inline = result(
+                    hit,
+                    w.saturating_sub(self.cursor.saturating_add(2)),
+                    self.ui.context,
+                    self.styled,
+                );
             }
         }
-        if h >= 5
-            && let Some(e) = rows.get(selected)
-        {
-            execute!(frame, MoveTo(0, h - 2))?;
-            write!(
-                frame,
-                "{}",
-                clip(
-                    &format!(
-                        "  {}  {}  {} ms  exit {}",
-                        e.host,
-                        e.logical,
-                        e.duration_us / 1000,
-                        e.exit
-                    ),
-                    w
-                )
-            )?;
-        }
-        execute!(frame, MoveTo(0, h.saturating_sub(1)))?;
-        write!(
-            frame,
-            "{}",
-            clip(
-                if confirm {
-                    "Multiline command. Enter again to select, Esc to cancel."
+        queue!(frame, MoveToColumn(0), Clear(ClearType::CurrentLine))?;
+        if let Some(glow) = &mut self.glow {
+            let row = self
+                .expanded
+                .then_some(if self.ui.position == Position::Above {
+                    h - 1
                 } else {
-                    "Enter select  Tab compact  ^R scope  ^D repeats  Up/Down move  Esc cancel"
-                },
-                w
-            )
-        )?;
+                    0
+                });
+            glow.reset(&input, w, row, rows.is_empty(), shared);
+            glow.paint(&mut frame, Instant::now())?;
+        } else {
+            frame.extend_from_slice(input.as_bytes());
+        }
+        if !inline.is_empty() {
+            queue!(frame, MoveToColumn(self.cursor + 2))?;
+            frame.extend_from_slice(inline.as_bytes());
+        }
+        queue!(frame, MoveToColumn(self.cursor), Show)?;
         self.tty.write_all(&frame)?;
         self.tty.flush()?;
         Ok(())
     }
 }
+
+fn dim(text: String, styled: bool) -> String {
+    if styled && !text.is_empty() {
+        format!("\x1b[2m{text}\x1b[0m")
+    } else {
+        text
+    }
+}
+
+fn result(
+    hit: Option<&recursh_core::Event>,
+    w: u16,
+    context: ContextLabel,
+    styled: bool,
+) -> String {
+    let Some(e) = hit else {
+        return clip("No matching commands", w);
+    };
+    let mut text = clip(&e.command, w);
+    let label = match context {
+        ContextLabel::None => return text,
+        ContextLabel::Host => clip(&e.host, 13),
+        ContextLabel::HostAge => format!("{}  {}", clip(&e.host, 13), console::age(e.start_us)),
+    };
+    let spaces = usize::from(w).saturating_sub(1 + text.width() + label.width());
+    if spaces >= 2 {
+        text.push_str(&" ".repeat(spaces));
+        text.push_str(&dim(label, styled));
+    }
+    text
+}
+
+#[allow(
+    clippy::literal_string_with_formatting_args,
+    reason = "placeholders belong to the user prompt template"
+)]
+fn prompt(ui: &Ui, host: &str, scope: &str, query: &str, w: u16) -> String {
+    let host = if matches!(host, "" | "unknown") {
+        "recursh"
+    } else {
+        host
+    };
+    let prefix = ui
+        .prompt
+        .as_deref()
+        .unwrap_or("({host}): ")
+        .replace("{scope}", scope)
+        .replace("{host}", &clip(host, 13));
+    let mut text = clip(&prefix, w.saturating_sub(1) / 2 + 1);
+    let mut left = usize::from(w.saturating_sub(1)).saturating_sub(text.width());
+    let query = display(query);
+    let mut start = query.len();
+    for (index, c) in query.char_indices().rev() {
+        let Some(rest) = left.checked_sub(c.width().unwrap_or(0)) else {
+            break;
+        };
+        left = rest;
+        start = index;
+    }
+    text.push_str(&query[start..]);
+    text
+}
 const INTERVAL: Duration = Duration::from_millis(200);
-fn wait(
-    screen: &mut Screen,
-    live: &mut LiveHistory<'_>,
-    deadline: &mut Instant,
-) -> Result<Option<event::KeyEvent>> {
+enum Input {
+    Refresh,
+    Resize,
+    Key(event::KeyEvent),
+}
+
+fn wait(screen: &mut Screen, live: &LiveHistory<'_>, deadline: &mut Instant) -> Result<Input> {
     loop {
         if Instant::now() >= *deadline {
             *deadline = Instant::now() + INTERVAL;
-            if live.refresh()? {
+            if live.changed()? {
                 screen.pulse(Pulse::Refresh);
-                return Ok(None);
+                return Ok(Input::Refresh);
             }
         }
         let frame = screen.glow.as_ref().and_then(Glow::deadline);
         let wake = frame.map_or(*deadline, |at| at.min(*deadline));
         if event::poll(wake.saturating_duration_since(Instant::now()))? {
             match event::read()? {
-                Event::Key(k) if k.kind != KeyEventKind::Release => return Ok(Some(k)),
-                Event::Resize(..) => return Ok(None),
+                Event::Key(k) if k.kind != KeyEventKind::Release => return Ok(Input::Key(k)),
+                Event::Resize(..) => return Ok(Input::Resize),
                 _ => {}
             }
         } else if frame.is_some_and(|at| at <= Instant::now()) {
             screen.animate()?;
         }
     }
+}
+
+fn movement(key: event::KeyEvent, position: Position) -> Option<isize> {
+    let up = if position == Position::Above { 1 } else { -1 };
+    match (key.code, key.modifiers.contains(KeyModifiers::CONTROL)) {
+        (KeyCode::Up, _) | (KeyCode::Char('p'), true) => Some(up),
+        (KeyCode::Down, _) | (KeyCode::Char('n'), true) => Some(-up),
+        (KeyCode::Char('r'), true) => Some(1),
+        (KeyCode::Char('s'), true) => Some(-1),
+        _ => None,
+    }
+}
+
+// Apply queued moves in order so reversing at a boundary works. Never wait for
+// a batch to fill, and yield to live history checks during long key repeats.
+fn navigate(
+    mut key: event::KeyEvent,
+    position: Position,
+    selected: &mut usize,
+    len: usize,
+    confirm: &mut bool,
+) -> Result<Option<event::KeyEvent>> {
+    for i in 1..=128 {
+        let Some(delta) = movement(key, position) else {
+            return Ok(Some(key));
+        };
+        *confirm = false;
+        *selected = selected
+            .saturating_add_signed(delta)
+            .min(len.saturating_sub(1));
+        if i == 128 || !event::poll(Duration::ZERO)? {
+            break;
+        }
+        match event::read()? {
+            Event::Key(k) if k.kind != KeyEventKind::Release => key = k,
+            _ => break,
+        }
+    }
+    Ok(None)
 }
 
 pub fn pick(
@@ -241,18 +424,7 @@ pub fn pick(
     exchange: impl Fn() -> Result<Option<std::path::PathBuf>>,
 ) -> Result<Option<String>> {
     ensure!(!widget || !io::stdout().is_terminal(), "use Ctrl-R in Zsh");
-    let tty = OpenOptions::new().write(true).open("/dev/tty")?;
-    let config = crate::config::Config::load()?;
-    terminal::enable_raw_mode()?;
-    let mut screen = Screen {
-        tty,
-        expanded: false,
-        glow: Glow::new(&config.ui),
-    };
-    execute!(screen.tty, Hide)?;
-    if config.expanded(widget)? {
-        screen.toggle()?;
-    }
+    let mut screen = Screen::open(widget)?;
     let mut selected = 0usize;
     let mut confirm = false;
     let mut shared = view.scope.shared;
@@ -278,23 +450,42 @@ pub fn pick(
             }
         }
         selected = selected.min(rows.len().saturating_sub(1));
-        screen.draw(&rows, &query, selected, shared, all, confirm)?;
-        let current = rows
-            .get(selected)
-            .map(|e| (e.writer.clone(), e.id.clone(), e.command.clone()));
-        let Some(k) = wait(&mut screen, live, &mut deadline)? else {
-            anchor = current;
+        let key = loop {
+            screen.draw(&rows, &query, selected, shared, all, confirm)?;
+            match wait(&mut screen, live, &mut deadline)? {
+                Input::Refresh => break None,
+                Input::Resize => {}
+                Input::Key(k) => match navigate(
+                    k,
+                    screen.ui.position,
+                    &mut selected,
+                    rows.len(),
+                    &mut confirm,
+                )? {
+                    None => confirm = false,
+                    Some(next) if next.code == KeyCode::Tab => {
+                        screen.toggle()?;
+                        confirm = false;
+                    }
+                    Some(next) => break Some(next),
+                },
+            }
+        };
+        let Some(k) = key else {
+            anchor = rows
+                .get(selected)
+                .map(|e| (e.writer.clone(), e.id.clone(), e.command.clone()));
+            live.refresh()?;
             continue;
         };
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         match (k.code, ctrl) {
-            (KeyCode::Tab, _) => screen.toggle()?,
             (KeyCode::Char('d'), true) => {
                 screen.pulse(Pulse::Scope);
                 all = !all;
                 selected = 0;
             }
-            (KeyCode::Char('r'), true) => {
+            (KeyCode::Char('o'), true) => {
                 let dir = if shared { None } else { exchange()? };
                 shared = dir.is_some();
                 live.set_scope(dir)?;
@@ -303,18 +494,17 @@ pub fn pick(
             }
             (KeyCode::Esc, _) | (KeyCode::Char('c' | 'g'), true) => return Ok(None),
             (KeyCode::Enter, _) => {
-                if let Some((_, _, command)) = current {
+                if let Some(event) = rows.get(selected) {
+                    let command = &event.command;
                     if command.chars().any(char::is_control) && !confirm {
                         confirm = true;
                         continue;
                     }
                     screen.pulse(Pulse::Select);
                     screen.animate()?;
-                    return Ok(Some(command));
+                    return Ok(Some(command.clone()));
                 }
             }
-            (KeyCode::Up, _) | (KeyCode::Char('p'), true) => selected = selected.saturating_sub(1),
-            (KeyCode::Down, _) | (KeyCode::Char('n'), true) => selected += 1,
             (KeyCode::Char('u'), true) => {
                 screen.pulse(Pulse::Edit);
                 query.clear();
@@ -342,5 +532,40 @@ const fn scope_label(shared: bool, all: bool) -> &'static str {
         (true, false) => "global distinct",
         (false, true) => "local all",
         (false, false) => "local distinct",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use event::KeyEvent;
+    #[test]
+    fn reverse_search_follows_history_in_both_layouts() {
+        for (position, up) in [(Position::Above, 1), (Position::Below, -1)] {
+            let ctrl = |c| {
+                movement(
+                    KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL),
+                    position,
+                )
+            };
+            assert_eq!(ctrl('r'), Some(1));
+            assert_eq!(ctrl('s'), Some(-1));
+            assert_eq!(ctrl('p'), Some(up));
+            assert_eq!(ctrl('n'), Some(-up));
+            assert_eq!(ctrl('o'), None);
+        }
+    }
+    #[test]
+    fn prompt_limits_host_and_keeps_query_end() {
+        let ui = Ui::default();
+        assert_eq!(prompt(&ui, "", "local", "hi", 80), "(recursh): hi");
+        assert_eq!(
+            prompt(&ui, "abcdefghijklmnop", "local", "hi", 80),
+            "(abcdefghijkl): hi"
+        );
+        let narrow = prompt(&ui, "host", "local", "abcdefgh界", 10);
+        assert!(narrow.ends_with("gh界"));
+        assert!(narrow.width() < 10);
+        assert!(!prompt(&ui, "a\x1b[2J", "local", "test", 80).contains('\x1b'));
     }
 }

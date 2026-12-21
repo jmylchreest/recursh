@@ -10,15 +10,27 @@ History stays on your machine unless you [pair devices](docs/sharing.md). Search
 
 Recursh is experimental. Keep your existing history and try it with sample commands first. The CLI targets Linux and macOS. Bash integration needs Bash 5 or newer. Windows support is limited to the core library.
 
-Build from the repository root with Rust 1.97 or newer.
+### Arch Linux (AUR)
+
+Install [recursh-git](https://aur.archlinux.org/packages/recursh-git) to build the latest `main` on x86-64 or ARM64.
 
 ```sh
-cargo build --locked --release
-export PATH="$PWD/target/release:$PATH"
-recursh recap --demo
+paru -S recursh-git
 ```
 
-The demo uses fictional data and leaves your history alone. To install the binary on your Cargo path, run `cargo install --locked --path crates/cli`.
+On x86-64, use `paru -S recursh-bin` for the [prebuilt release](https://aur.archlinux.org/packages/recursh-bin). See [Arch package details](contrib/aur/README.md).
+
+### Build from source
+
+From the repository root, install with Rust 1.97 or newer.
+
+```sh
+cargo install --locked --path crates/cli
+```
+
+### Set up your shell
+
+Run `recursh recap --demo` to try Recursh with fictional data before enabling history capture.
 
 For search, run **one** of these commands in an interactive shell. Add it to your shell startup file to keep it.
 
@@ -33,16 +45,21 @@ First use creates an encrypted journal. Unlock uses Secret Service on Linux or K
 Run `echo hello-recursh`, press **Ctrl-R** and type `hello`.
 
 ```text
-Recursh > hello  echo hello-recursh  laptop  1/1
+echo hello-recursh
+(laptop): hello
 ```
 
 | Key | Action |
 | --- | --- |
 | Tab | Switch between one match and the full list |
-| Up / Down | Move through matches |
-| Ctrl-R inside search | Switch between local and shared history |
+| Ctrl-R / Ctrl-S | Find an older or newer match |
+| Up / Down | Move in the direction of the arrow |
+| Ctrl-O | Switch between local and shared history |
 | Ctrl-D | Show or hide repeated commands |
-| Enter / Esc | Insert the selection or cancel |
+| Enter | Insert the selection for editing |
+| Ctrl-G / Esc | Cancel and restore the original line |
+
+The prompt shows the selected command’s host. [Picker settings](docs/local.md#settings) let you change the prompt, put results below it or fit everything on one line.
 
 ## Search from the command line
 
@@ -60,7 +77,6 @@ Start a command with a space to skip capture. In Zsh or Bash, set `RECURSH_PRIVA
 - [Settings, filters, imports and recaps](docs/local.md)
 - [Pairing, sync and recovery](docs/sharing.md)
 - [Security and limitations](docs/security.md)
-- [Arch Linux packages](contrib/aur/README.md)
 - [Contributing](CONTRIBUTING.md), [roadmap](TODO/README.md) and [changes](CHANGELOG.md)
 
 [MIT licence](LICENSE) © 2026 John Mylchreest
