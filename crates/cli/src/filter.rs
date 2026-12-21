@@ -216,7 +216,12 @@ impl super::View {
             let mut sample = 0;
             let mut cache = true;
             narrow.prepare(&q.text);
-            h.refine(&mut narrow.candidates, |e| {
+            let word = q
+                .text
+                .split_whitespace()
+                .max_by_key(|w| w.len())
+                .unwrap_or_default();
+            h.refine(&mut narrow.candidates, word, |e| {
                 if filtered && !self.matches(&e.event(), q) {
                     return true;
                 }
@@ -257,7 +262,7 @@ impl super::View {
                     }
                 }
                 true
-            });
+            })?;
             hits.sort_unstable_by_key(|row| row.0);
             seen.clear();
             return Ok(hits
@@ -336,7 +341,10 @@ mod tests {
                 exit: 0,
             })?;
         }
+        // Seal the first batch to exercise the Indicis stream before live inserts.
+        h.search("", 1, false)?;
         for text in [
+            "status git @a",
             "g",
             "gs @a",
             "gs1",

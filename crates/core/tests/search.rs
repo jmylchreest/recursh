@@ -196,3 +196,25 @@ fn invalid_blocks_do_not_publish_rows() {
     }
     assert!(reopened.is_empty());
 }
+
+#[test]
+fn prefix_stream_preserves_executions_and_pending_rows() -> Result<(), Error> {
+    let mut h = History::default();
+    let mut events = [
+        row("a", "1", 1, 0),
+        row("a", "2", 2, 1),
+        row("a", "3", 3, 0),
+    ];
+    events[2].command = "Kubectl logs".into();
+    h.block(&events)?;
+    for count in [2, 3] {
+        let mut stamps = Vec::new();
+        h.visit_prefix("kubectl ", |e| stamps.push(e.start_us))?;
+        stamps.sort_unstable();
+        assert_eq!(stamps, (1..=count).collect::<Vec<_>>());
+        if count == 2 {
+            h.insert(row("b", "1", 3, 0))?;
+        }
+    }
+    Ok(())
+}

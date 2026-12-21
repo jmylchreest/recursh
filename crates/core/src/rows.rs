@@ -74,6 +74,9 @@ pub struct Rows {
 pub struct CandidateSet(Vec<Vec<u64>>);
 
 impl CandidateSet {
+    pub(crate) const fn fresh(&self) -> bool {
+        self.0.is_empty()
+    }
     pub fn clear(&mut self) {
         self.0.clear();
     }
@@ -118,6 +121,10 @@ impl Rows {
     }
     pub const fn len(&self) -> usize {
         self.count
+    }
+    pub fn candidate(&self, writer: &str, id: &str) -> Option<Candidate<'_>> {
+        let &(batch, i) = self.writers.get(writer)?.get(id)?;
+        Some(self.batches[batch].candidate(i))
     }
     pub fn get(&self, writer: &str, id: &str) -> Option<EventRef<'_>> {
         let &(batch, i) = self.writers.get(writer)?.get(id)?;

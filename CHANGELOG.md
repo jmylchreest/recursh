@@ -6,6 +6,7 @@
 
 ### Added
 
+- Use Indicis 0.0.6 to narrow fuzzy searches and prefix suggestions on indexed history.
 - Compact shows five matches with ages by default. Scroll through all matches and configure the visible rows and columns independently of the full list.
 - Shift-Tab cycles through all three layouts. Inline history navigation puts the cursor at the end of the selected command. F2 uses the available height for settings.
 - Inline and compact prompts wait for input before showing history. Aurora now spans the full inline row, including the suggestion.

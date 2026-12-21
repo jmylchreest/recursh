@@ -7,7 +7,7 @@ pub use rows::{Candidate, CandidateSet};
 use zeroize::Zeroizing;
 
 use indicis::{
-    Order, Record, Request, Segment, Segments,
+    CandidateQuery, Order, Record, Request, Segment, Segments,
     secrets::{Field, Input, Outcome, Provider},
 };
 use regex::Regex;
@@ -211,9 +211,64 @@ fn borrowed_record(event: EventRef<'_>) -> Record {
 }
 
 impl History {
-    /// Visit possible matches, excluding rejected rows on subsequent refinements.
-    pub fn refine<'a>(&'a self, set: &mut CandidateSet, keep: impl FnMut(Candidate<'a>) -> bool) {
+    // The history contains authorised rows. Apply view filters and ranking
+    // to each execution, including duplicates, in the caller.
+    fn stream<'a>(
+        &'a self,
+        query: CandidateQuery<'_>,
+        mut visit: impl FnMut(Candidate<'a>),
+    ) -> Result<bool, Error> {
+        let mut index = self.index.borrow_mut();
+        if index.unindexed_imports != 0 || !index.pending.is_empty() {
+            return Ok(false);
+        }
+        index.seal()?;
+        for (_, block) in &index.blocks {
+            for key in block.candidates(query, |_, _| true, || false) {
+                let (writer, id) = key.map_err(|_| Error::Invalid)?;
+                visit(self.rows.candidate(writer, id).ok_or(Error::Invalid)?);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Visit all executions with a literal command prefix.
+    /// # Errors
+    /// Returns an error for inconsistent index keys.
+    pub fn visit_prefix<'a>(
+        &'a self,
+        prefix: &str,
+        mut visit: impl FnMut(Candidate<'a>),
+    ) -> Result<(), Error> {
+        if !self.stream(CandidateQuery::Prefix(prefix), &mut visit)? {
+            self.candidates()
+                .filter(|row| row.command.starts_with(prefix))
+                .for_each(visit);
+        }
+        Ok(())
+    }
+
+    /// Narrow by one required fuzzy word. The caller verifies all words and case.
+    /// # Errors
+    /// Returns an error for inconsistent index keys.
+    pub fn refine<'a>(
+        &'a self,
+        set: &mut CandidateSet,
+        word: &str,
+        mut keep: impl FnMut(Candidate<'a>) -> bool,
+    ) -> Result<(), Error> {
+        // Prefer the existing rejection bitmap on incremental edits.
+        if set.fresh()
+            && word.len() >= 3
+            && word.is_ascii()
+            && self.stream(CandidateQuery::Subsequence(word), |row| {
+                keep(row);
+            })?
+        {
+            return Ok(());
+        }
         self.rows.refine(set, keep);
+        Ok(())
     }
     pub fn candidates(&self) -> impl Iterator<Item = Candidate<'_>> {
         self.rows.candidates()

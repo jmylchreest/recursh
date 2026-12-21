@@ -57,4 +57,12 @@ These medians include process startup, key lookup and output. Each cell covers t
 
 All 30 original million-row calls reached the one-second deadline. All 30 indexed calls completed. The fast path still reads and hashes the committed source. A cold index build can exceed the deadline.
 
-The 100,000-command Zsh navigation trial measured 20.52 ms median query edits and 0.11 ms p95 navigation. Its broad query matches most commands. A bitmap skips rejected rows as fuzzy queries narrow. Indicis 0.0.4 handles literal lookup. Its edit-distance matching cannot safely prune ordered subsequences such as `gst` in `git status`.
+The 100,000-command Zsh navigation trial measured 20.52 ms median query edits and 0.11 ms p95 navigation. Its broad query matches most commands. A bitmap skips rejected rows as fuzzy queries narrow.
+
+### Indicis 0.0.6
+
+On already indexed history, Recursh streams prefix candidates and can narrow fresh fuzzy queries using one required ASCII word of at least three bytes. Recursh still checks every word, applies scope and metadata filters, and ranks matching executions. Pending rows and unindexed imports use the existing scan. The local encrypted prefix cache still takes precedence.
+
+A back-to-back 100,000-command Zsh run measured median query edits of 20.83 ms on the previous binary and 21.81 ms on the updated build. Navigation p95 was 0.13 ms and 0.08 ms respectively. At one million rows the updated warm cache measured 552 ms for the wide prefix, 475 ms for the narrow prefix and 474 ms for a miss, with no timeouts in 30 attempts. These end-to-end tests cover imported history and the local cache. They do not isolate the new candidate stream.
+
+In a separate in-memory comparison, 25 blocks each held four repetitions of 1,000 distinct commands (`git status project-0000` through `git status project-0999`). The prefix `git status project-099` returned 1,000 executions. Across 21 runs, summing the same timestamps took a median 1.89 ms by row scan and 0.68 ms by candidate stream. This excludes loading, decryption and ranking.

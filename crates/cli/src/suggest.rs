@@ -38,14 +38,15 @@ pub fn run(action: &Action, store: &Store, id: &Identity, key: &Key) -> Result<(
         ..View::default()
     };
     view.scope.shared = global;
-    for e in live.history().candidates().filter(|e| {
-        e.command.len() > prefix.len() && e.command.starts_with(&prefix) && e.command.len() <= 4096
-    }) {
+    live.history().visit_prefix(&prefix, |e| {
+        if e.command.len() <= prefix.len() || e.command.len() > 4096 {
+            return;
+        }
         let e = e.event();
         if view.eligible(&e) && e.exit <= 0 && recursh_core::display(e.command) == e.command {
             score(&mut scores, e.command, e.start_us, now);
         }
-    }
+    })?;
     if !live.changed()? {
         output(scores)?;
     }
