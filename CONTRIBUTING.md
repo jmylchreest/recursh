@@ -3,16 +3,19 @@
 Use Rust 1.97 or newer with rustfmt and Clippy. Run these commands from the repository root. Cargo fetches the exact [Indicis](https://github.com/jmylchreest/indicis) commit pinned in Cargo.lock.
 
 ```sh
+./dev picker           # Compare picker styles with disposable history
 ./dev demo --plain     # Smoke test without opening a journal
 cargo test -p recursh-core --locked
 ./dev check            # Formatting, Clippy and all workspace tests
 ```
 
+Run `./dev picker` to mirror one query and cursor across inline, compact and expanded prompts. A true-colour terminal with at least 26 rows shows all four Aurora effects with padding and spacing. Fine keeps its padding down to 16 rows. `Fine RGB` indicates a pixel image and `Fine 2x2` indicates quadrant glyphs. Use `./dev picker --single` for the full expanded picker with your settings. Try `git sta`, press Ctrl-F to change matching mode or F3 to switch layouts. Escape closes the preview. It uses a temporary history store. Pressing Enter in F2 saves your real picker settings. Selecting a command closes the preview without running it. Use `NO_COLOR=1 ./dev picker` to try plain text.
+
 For a quick edit cycle, run `cargo check --locked` or `cargo run --locked -- --help`. The CLI lives in `crates/cli`, event validation and search in `crates/core`, and storage and sharing in `crates/store`. Shell hooks live in `integrations`.
 
 On Linux, `./dev shells` runs integration tests in disposable homes with isolated credentials. It needs Python 3, Zsh, Bash, Fish, keyutils, D-Bus and gnome-keyring. Use synthetic history in tests and examples.
 
-Run `./dev navigation` on Linux to measure the release build in a Zsh pseudo-terminal. It imports 10,000 synthetic commands, checks the selected row during key repeats and reversals, and verifies the final shell buffer. Times include widget output up to the selected directory, excluding terminal painting.
+Run `./dev navigation` on Linux to measure the release build in a Zsh pseudo-terminal. It times edits against 10,000 synthetic commands (100,000 with `--large`), checks the selected row during key repeats and reversals, and verifies the final shell buffer. Times include widget output up to the selected directory, excluding terminal painting.
 
 To measure index loading and search separately from disk and encryption, run the synthetic history benchmark. It reports the first query and median warm searches in microseconds. Set `RECURSH_BENCH_ROWS` to change the default of 100,000 executions.
 
@@ -49,4 +52,4 @@ See the [roadmap](TODO/README.md), [acceptance cases](docs/plan.md), [storage fo
 
 ## Releases
 
-Run **Prepare release PR** on main. Review the version and changelog, merge after CI passes, then push a matching `vMAJOR.MINOR.PATCH` tag. The release workflow checks the version, builds Linux x86-64 and macOS x86-64 and ARM64 archives, verifies checksums and publishes a GitHub Release. The Arch binary recipe is generated from the Linux archive. macOS binaries are unsigned.
+Set the Actions secret `RELEASE_PR_TOKEN` to a token with contents and pull request write permissions for this repository. Run **Prepare release PR** on main. Review the version and changelog, merge after CI passes, then push a matching `vMAJOR.MINOR.PATCH` tag. The release workflow checks the version, builds Linux x86-64 and macOS x86-64 and ARM64 archives, verifies checksums and publishes a GitHub Release. The Arch binary recipe is generated from the Linux archive. macOS binaries are unsigned.

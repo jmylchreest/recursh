@@ -9,6 +9,7 @@ const NAMES: &[u8] = b"recursh-local-aliases-v1";
 #[derive(Serialize)]
 pub struct Summary {
     pub executions: usize,
+    pub imported: usize,
     pub journal_bytes: u64,
     pub recovery: bool,
     pub alias: Option<String>,
@@ -73,6 +74,7 @@ impl Store {
         })?;
         let mut stats = Summary {
             executions,
+            imported: self.import_count(key)?,
             journal_bytes,
             recovery: self.0.join("recovery").try_exists()?,
             alias: self.names(key)?.remove(id.writer()),

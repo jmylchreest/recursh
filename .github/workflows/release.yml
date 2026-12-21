@@ -39,7 +39,13 @@ jobs:
           test "$GITHUB_REF_NAME" = "v$version"
           dist build --artifacts=local --target "$TARGET" --tag "$GITHUB_REF_NAME"
           test -s "target/distrib/recursh-cli-$TARGET.tar.xz"
-          test -s "target/distrib/recursh-cli-$TARGET.tar.xz.sha256"
+          (
+            cd target/distrib
+            checksum="recursh-cli-$TARGET.tar.xz.sha256"
+            awk 'NF' "$checksum" > "$checksum.clean"
+            mv "$checksum.clean" "$checksum"
+            shasum -a 256 -c "$checksum"
+          )
       - name: Pin the Arch binary recipe to this build
         if: runner.os == 'Linux'
         run: |

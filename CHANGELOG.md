@@ -2,11 +2,65 @@
 
 ## [Unreleased]
 
+### Added
+
+- Preview and combine small published batches with `recursh sync --compact --dry-run` and `recursh sync --compact`.
+- Automatic sync can compact small batches in a lower-priority background thread while the shell continues recording history.
+
+### Changed
+
+- Group pending commands by encoded size and count during sync. Large backlogs produce fewer files, and small updates still flush immediately.
+
+## [0.0.4] - 2026-12-21
+
+### Added
+
+- Use Indicis 0.0.6 to narrow fuzzy searches and prefix suggestions on indexed history.
+- Compact shows five matches with ages by default. Scroll through all matches and configure the visible rows and columns independently of the full list.
+- Shift-Tab cycles through all three layouts. Inline history navigation puts the cursor at the end of the selected command. F2 uses the available height for settings.
+- Inline and compact prompts wait for input before showing history. Aurora now spans the full inline row, including the suggestion.
+- Tab completes the selected command in the picker. Ctrl-Space or F3 toggles the full list. F2 keeps compact and inline prompts in place.
+- Ctrl-R opens the full list by default. Choose an initial layout in F2.
+- Search by username across hosts. The filter menu suggests recorded users, including those from Atuin history.
+- Look up local shell suggestions in encrypted prefix indexes. Large import caches now span multiple pages.
+- Suggest commands by frequency and recency through zsh-autosuggestions and ble.sh. Alt-R completes the command in the shell.
+- Write large backups in encrypted chunks and report their size. Older snapshots remain readable.
+- Edit the search query with your shell’s cursor style. Move by character or word, cut text and restore it with Ctrl-Y.
+- Paste text into the picker without triggering shortcuts or submitting a selection on terminals with bracketed paste.
+- Press `c` in command details to copy the original command using the desktop clipboard or OSC 52. The wider dialog shows multiline commands in a separate block.
+- Press `?` in the expanded list to inspect the selected command. F2 opens grouped settings for columns, live ages, wrapping, palettes and motion. Preview changes live and press Enter to save.
+- Load custom Aurora palettes from `themes/*.toml` beside the config file. A soft Aurora glow runs along the bottom edge of the results header.
+- Search by age, calendar date, duration or exit code with comparisons and inclusive ranges.
+- Aurora defaults to Fine in expanded panels with Kitty graphics support and Subtle on other true-colour layouts.
+- Open host and scope suggestions with `@` or browse filters with `$`. Press Tab or Enter to accept. Ctrl-T toggles metadata columns. Long selections wrap onto a second line.
+- Mark multiple hosts with Space in Ctrl-O, repeat `--host` or set `search.hosts`. Expanded results align host, age, exit status and duration.
+- Ctrl-W deletes the previous word in the picker and host filter. A separate working line appears only for slow operations.
+- Ctrl-R ranks fuzzy matches with smart case. Press Ctrl-F to switch modes or use `search --mode` from scripts.
+- The picker underlines matching text and shows your position in the expanded list. Expanded Aurora wraps the query inside a padded prompt with a separate status line. Set `motion = "fine"` for animated northern lights or compare all styles with `./dev picker`.
+
+### Changed
+
+- Update AES-GCM to 0.11.1 and SHA-2 to 0.11.3 while preserving journal compatibility and import IDs.
+
+### Fixed
+
+- Stagger journal lock retries to reduce skipped captures during bursts of concurrent writes.
+- Aurora keeps its animation timing while you preview or save picker settings. Changing motion starts the new effect.
+- Recheck peer access before accepting or copying commands. Refresh fuzzy matches after history changes in the host chooser.
+- Use the first PowerShell executable match when several Recursh installations are on PATH.
+- Reuse verified batches on incremental sync, stream publication and shorten the journal lock during purge.
+- Skip known text mismatches on fuzzy query extensions and filter before ranking.
+- Distinguish unknown imported durations from measured zero. Unknown durations are null in JSON.
+- Keep search usable with invalid settings. A broken config or scope uses the default global search.
+- Status lists captured and imported executions separately.
+- Remove blank lines from release checksums and verify them with shasum.
+- Pass the release PR token to release-plz through `GIT_TOKEN`.
+
 ## [0.0.3] - 2026-12-21
 
 ### Added
 
-- Show the active scope in the picker. Press Ctrl-O to choose global, local or a recorded hostname without editing your query.
+- In the picker, local scope matches only the current hostname. Press Ctrl-O to choose global, local or a recorded hostname without editing your query.
 
 ### Changed
 

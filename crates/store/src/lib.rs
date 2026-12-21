@@ -3,7 +3,7 @@ mod cache;
 pub mod exchange;
 mod imports;
 use aes_gcm::{
-    Aes256Gcm, KeyInit, Nonce,
+    Aes256Gcm, KeyInit,
     aead::{Aead, Payload},
 };
 use recursh_core::{Event, History};
@@ -31,7 +31,7 @@ pub enum Error {
     Invalid,
     #[error("installation or lock state changed")]
     Changed,
-    #[error("journal busy")]
+    #[error("journal busy, writer lock unavailable")]
     Busy,
     #[error("secure randomness unavailable")]
     Random,
@@ -56,15 +56,15 @@ fn seal(key: &Key, aad: &[u8], data: &[u8]) -> Result<Vec<u8>> {
     let mut bytes = nonce.to_vec();
     bytes.extend(
         cipher
-            .encrypt(Nonce::from_slice(&nonce), Payload { msg: data, aad })
+            .encrypt((&nonce).into(), Payload { msg: data, aad })
             .map_err(|_| Error::Invalid)?,
     );
     Ok(bytes)
 }
 fn open(key: &Key, aad: &[u8], data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-    let (nonce, msg) = data.split_at_checked(12).ok_or(Error::Invalid)?;
+    let (nonce, msg) = data.split_first_chunk::<12>().ok_or(Error::Invalid)?;
     Aes256Gcm::new((&**key).into())
-        .decrypt(Nonce::from_slice(nonce), Payload { msg, aad })
+        .decrypt(nonce.into(), Payload { msg, aad })
         .map(Zeroizing::new)
         .map_err(|_| Error::Invalid)
 }
@@ -176,16 +176,24 @@ impl Store {
         Ok(bytes)
     }
     fn exclusive(&self) -> Result<File> {
+        self.lock_for(Duration::from_secs(5))
+    }
+    fn lock_for(&self, budget: Duration) -> Result<File> {
         let file = self.local_file("lock", true)?;
         let start = Instant::now();
         loop {
             match file.try_lock() {
                 Ok(()) => return Ok(file),
                 Err(fs::TryLockError::Error(e)) => return Err(e.into()),
-                Err(_) if start.elapsed() >= Duration::from_secs(5) => return Err(Error::Busy),
-                Err(_) => thread::sleep(Duration::from_millis(
-                    2 + start.elapsed().as_millis().min(12).try_into().unwrap_or(12),
-                )),
+                Err(_) if start.elapsed() >= budget => return Err(Error::Busy),
+                // Stagger short retries so a burst of writers does not leave
+                // the lock idle for a full backoff interval between commits.
+                Err(_) => {
+                    let delay = 1 + u64::from(getrandom::u32().unwrap_or(1) % 4);
+                    thread::sleep(
+                        Duration::from_millis(delay).min(budget.saturating_sub(start.elapsed())),
+                    );
+                }
             }
         }
     }
@@ -325,6 +333,13 @@ impl Store {
         self.save(&next)?;
         Ok(next)
     }
+    fn import_stamp(&self) -> Result<Option<std::time::SystemTime>> {
+        Ok(match fs::metadata(self.0.join("imports-v1")) {
+            Ok(m) => Some(m.modified()?),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        })
+    }
     fn commit(&self, key: &Key, end: u64) -> Result<()> {
         self.replace("head", &seal(key, b"head-v1", &end.to_le_bytes())?)
     }
@@ -343,7 +358,7 @@ impl Store {
         }
         event.screen()?;
         let raw = Zeroizing::new(serde_json::to_vec(event).map_err(|_| Error::Invalid)?);
-        let _guard = self.exclusive()?;
+        let _guard = self.lock_for(Duration::from_millis(650))?;
         self.validate(id)?;
         let offset = self.end(key)?;
         let frame = seal(key, &offset.to_le_bytes(), &raw)?;
@@ -435,6 +450,7 @@ pub struct LiveHistory<'a> {
     key: &'a Key,
     dir: Option<PathBuf>,
     cache: Option<PathBuf>,
+    shared: exchange::SharedView,
     revision: Revision,
     history: History,
 }
@@ -465,6 +481,7 @@ impl<'a> LiveHistory<'a> {
             id,
             key,
             dir,
+            shared: exchange::SharedView::default(),
             revision: Revision::default(),
             history: History::default(),
         };
@@ -494,17 +511,19 @@ impl<'a> LiveHistory<'a> {
         if self.revision.end > end {
             return Err(Error::Changed);
         }
-        let imported = match fs::metadata(self.store.0.join("imports-v1")) {
-            Ok(m) => Some(m.modified()?),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.into()),
-        };
+        let imported = self.store.import_stamp()?;
         Ok(Revision {
             end,
             stamp,
             imported,
             restored,
         })
+    }
+    /// A local append cannot withdraw a displayed result. A peer update can.
+    /// # Errors
+    /// Discard open dialogs if the installation changed or cannot be checked.
+    pub fn dialog_stale(&self) -> Result<bool> {
+        Ok(self.revision()?.stamp != self.revision.stamp)
     }
     /// Check for changes without invalidating borrowed search results.
     /// # Errors
@@ -521,17 +540,31 @@ impl<'a> LiveHistory<'a> {
             return Ok(false);
         }
         let end = next.end;
-        let rebuild = next.imported != self.revision.imported
-            || next.stamp != self.revision.stamp
-            || next.restored != self.revision.restored;
+        let mut rebuild =
+            next.imported != self.revision.imported || next.restored != self.revision.restored;
         if rebuild {
             self.history = History::default();
+            self.shared = exchange::SharedView::default();
+        }
+        if let Some(dir) = &self.dir
+            && (rebuild || next.stamp != self.revision.stamp)
+        {
+            rebuild |= self
+                .store
+                .session(self.id, self.key, dir)?
+                .include(&mut self.history, &mut self.shared)?;
+        }
+        if rebuild {
             self.revision.end = 0;
             self.store.restored(self.key, &mut self.history)?;
-            self.store.imported(self.key, &mut self.history)?;
-            if let Some(dir) = &self.dir {
-                self.store
-                    .include_shared(self.id, self.key, dir, &mut self.history)?;
+            // Overlapping restored or shared records need per-event identity checks.
+            if let Some(root) = &self.cache
+                && self.history.is_empty()
+                && next.imported.is_some()
+            {
+                self.history = self.store.cached_imports(self.id, self.key, root)?;
+            } else {
+                self.store.imported(self.key, &mut self.history)?;
             }
         }
         if self.revision.end == 0

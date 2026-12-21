@@ -3,10 +3,11 @@ mod packed;
 pub mod paths;
 mod rows;
 use packed::Packed;
+pub use rows::{Candidate, CandidateSet};
 use zeroize::Zeroizing;
 
 use indicis::{
-    Order, Record, Request, Segment, Segments,
+    CandidateQuery, Order, Record, Request, Segment, Segments,
     secrets::{Field, Input, Outcome, Provider},
 };
 use regex::Regex;
@@ -22,6 +23,8 @@ pub struct Execution<S> {
     pub id: S,
     pub command: S,
     pub host: S,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<S>,
     pub session: S,
     pub shell: S,
     pub version: S,
@@ -29,7 +32,7 @@ pub struct Execution<S> {
     pub logical: S,
     pub physical: Option<S>,
     pub start_us: i64,
-    pub duration_us: u64,
+    pub duration_us: Option<u64>,
     pub exit: i32,
 }
 
@@ -65,6 +68,7 @@ impl Event {
             id: &self.id,
             command: &self.command,
             host: &self.host,
+            user: self.user.as_deref(),
             session: &self.session,
             shell: &self.shell,
             version: &self.version,
@@ -82,7 +86,34 @@ impl Event {
         self.view().screen()
     }
 }
-impl EventRef<'_> {
+impl<'a> EventRef<'a> {
+    // Preserve the original Atuin field for existing journal identities and exact host filters.
+    fn origin(&self) -> (&'a str, Option<&'a str>) {
+        if self.user.is_none()
+            && self.executable.is_empty()
+            && self.version.is_empty()
+            && let Some((host, user)) = self.host.split_once(':')
+            && !host.is_empty()
+            && !user.is_empty()
+            && !user.contains(':')
+        {
+            return (host, Some(user));
+        }
+        (self.host, self.user)
+    }
+    #[must_use]
+    pub fn hostname(&self) -> &'a str {
+        self.origin().0
+    }
+    #[must_use]
+    pub fn username(&self) -> Option<&'a str> {
+        self.origin().1
+    }
+    #[must_use]
+    pub fn matches_host(&self, name: &str) -> bool {
+        self.host == name || self.hostname() == name
+    }
+
     /// # Errors
     /// Rejects private commands and any field that does not pass screening.
     pub fn screen(&self) -> Result<(), Error> {
@@ -94,6 +125,7 @@ impl EventRef<'_> {
             (Field::Directory, self.logical),
             (Field::Directory, self.physical.unwrap_or_default()),
             (Field::Metadata, self.host),
+            (Field::Metadata, self.user.unwrap_or_default()),
             (Field::Metadata, self.session),
             (Field::Metadata, self.shell),
             (Field::Metadata, self.version),
@@ -124,6 +156,7 @@ pub struct History {
 struct Timeline {
     blocks: Vec<(i64, Segments)>,
     pending: Vec<Record>,
+    unindexed_imports: usize,
     staged: Vec<(i64, Segment)>,
 }
 impl Timeline {
@@ -169,12 +202,77 @@ impl Timeline {
     }
 }
 fn record(event: &Event) -> Record {
-    let mut r = Record::new(&event.writer, &event.id, &event.command);
+    borrowed_record(event.view())
+}
+fn borrowed_record(event: EventRef<'_>) -> Record {
+    let mut r = Record::new(event.writer, event.id, event.command);
     r.time = event.start_us;
     r
 }
 
 impl History {
+    // The history contains authorised rows. Apply view filters and ranking
+    // to each execution, including duplicates, in the caller.
+    fn stream<'a>(
+        &'a self,
+        query: CandidateQuery<'_>,
+        mut visit: impl FnMut(Candidate<'a>),
+    ) -> Result<bool, Error> {
+        let mut index = self.index.borrow_mut();
+        if index.unindexed_imports != 0 || !index.pending.is_empty() {
+            return Ok(false);
+        }
+        index.seal()?;
+        for (_, block) in &index.blocks {
+            for key in block.candidates(query, |_, _| true, || false) {
+                let (writer, id) = key.map_err(|_| Error::Invalid)?;
+                visit(self.rows.candidate(writer, id).ok_or(Error::Invalid)?);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Visit all executions with a literal command prefix.
+    /// # Errors
+    /// Returns an error for inconsistent index keys.
+    pub fn visit_prefix<'a>(
+        &'a self,
+        prefix: &str,
+        mut visit: impl FnMut(Candidate<'a>),
+    ) -> Result<(), Error> {
+        if !self.stream(CandidateQuery::Prefix(prefix), &mut visit)? {
+            self.candidates()
+                .filter(|row| row.command.starts_with(prefix))
+                .for_each(visit);
+        }
+        Ok(())
+    }
+
+    /// Narrow by one required fuzzy word. The caller verifies all words and case.
+    /// # Errors
+    /// Returns an error for inconsistent index keys.
+    pub fn refine<'a>(
+        &'a self,
+        set: &mut CandidateSet,
+        word: &str,
+        mut keep: impl FnMut(Candidate<'a>) -> bool,
+    ) -> Result<(), Error> {
+        // Prefer the existing rejection bitmap on incremental edits.
+        if set.fresh()
+            && word.len() >= 3
+            && word.is_ascii()
+            && self.stream(CandidateQuery::Subsequence(word), |row| {
+                keep(row);
+            })?
+        {
+            return Ok(());
+        }
+        self.rows.refine(set, keep);
+        Ok(())
+    }
+    pub fn candidates(&self) -> impl Iterator<Item = Candidate<'_>> {
+        self.rows.candidates()
+    }
     pub fn events(&self) -> impl Iterator<Item = EventRef<'_>> {
         self.rows.iter()
     }
@@ -203,6 +301,42 @@ impl History {
             timeline.flush()?;
         }
         self.rows.insert(event)
+    }
+
+    /// Prepare imported rows for prefix and fuzzy scans. Build the text index
+    /// only if an indexed search actually needs it.
+    /// # Errors
+    /// Rejects oversized fields or duplicate identities.
+    pub fn pack_imports(events: &[Event]) -> Result<(Self, Zeroizing<Vec<u8>>), Error> {
+        let mut history = Self::default();
+        let mut data = Zeroizing::new(Vec::new());
+        for chunk in events.chunks(packed::MAX_ROWS) {
+            let batch = Packed::build(chunk)?;
+            let start = data.len();
+            data.extend_from_slice(&[0; 4]);
+            batch.write(&mut data)?;
+            let size = u32::try_from(data.len() - start - 4).map_err(|_| Error::Invalid)?;
+            data[start..start + 4].copy_from_slice(&size.to_le_bytes());
+            history.rows.add(batch)?;
+        }
+        history.index.get_mut().unindexed_imports = events.len();
+        Ok((history, data))
+    }
+    #[must_use]
+    pub fn reopen_imports(writer: &str, mut bytes: &[u8]) -> Option<Self> {
+        let mut history = Self::default();
+        while !bytes.is_empty() {
+            let (length, body) = bytes.split_first_chunk::<4>()?;
+            let (block, rest) = body.split_at_checked(u32::from_le_bytes(*length) as usize)?;
+            let batch = Packed::read(block)?;
+            if batch.keys().any(|(w, _, _)| w != writer) {
+                return None;
+            }
+            history.rows.add(batch).ok()?;
+            bytes = rest;
+        }
+        history.index.get_mut().unindexed_imports = history.len();
+        Some(history)
     }
 
     /// Index a verified journal block and return its disposable cache payload.
@@ -290,6 +424,21 @@ impl History {
         q.limit = limit;
         q.distinct = distinct;
         let mut index = self.index.borrow_mut();
+        if index.unindexed_imports > 0 {
+            let mut imports = self.events().take(index.unindexed_imports);
+            while index.unindexed_imports > 0 {
+                let n = index.unindexed_imports.min(packed::MAX_ROWS);
+                let mut newest = i64::MIN;
+                let records = imports
+                    .by_ref()
+                    .take(n)
+                    .inspect(|e| newest = newest.max(e.start_us))
+                    .map(borrowed_record);
+                let segment = Segment::build(records, []).map_err(|_| Error::Invalid)?;
+                index.append(segment, newest)?;
+                index.unindexed_imports -= n;
+            }
+        }
         index.flush()?;
         let mut rows: Vec<EventRef<'_>> = Vec::new();
         for (newest, block) in &index.blocks {

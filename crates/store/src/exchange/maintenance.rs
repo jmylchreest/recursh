@@ -174,7 +174,6 @@ impl Session<'_> {
                 "use a full local event ID from history --json",
             ));
         }
-        let _lock = self.store.exclusive()?;
         self.store.validate(self.id)?;
         let end = self.store.end(self.key)?;
         let mut found = false;
@@ -220,6 +219,17 @@ impl Session<'_> {
             pos += 4 + len as u64;
         }
         tmp.as_file().sync_all()?;
+        // The exchange lock excludes other purges. Only captures can extend
+        // the committed prefix while we prepare its replacement.
+        let _lock = self.store.exclusive()?;
+        self.store.validate(self.id)?;
+        let tail = self.store.end(self.key)?.checked_sub(end).ok_or(BAD)?;
+        if tail > 0 {
+            if std::io::copy(&mut input.take(tail), &mut tmp)? != tail {
+                return Err(BAD);
+            }
+            tmp.as_file().sync_all()?;
+        }
         let mut next = self.id.clone();
         next.generation = next.generation.checked_add(1).ok_or(BAD)?;
         self.store.save(&next)?;

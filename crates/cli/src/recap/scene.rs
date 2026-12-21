@@ -49,14 +49,7 @@ impl Landscape {
     }
 }
 
-fn sky(scene: &Landscape, x: f32, y: f32, t: f32, aspect: f32) -> Rgb {
-    let mut color = mix([5, 10, 27], [42, 56, 109], y * 1.5);
-    color = mix(
-        color,
-        [244, 137, 113],
-        ((y - 0.37) * 3.6).clamp(0., 1.).powi(2),
-    );
-    let glow = ((x - 0.76) * aspect).hypot(y - 0.29);
+pub fn aurora(mut color: Rgb, violet: Rgb, intensity: f32, x: f32, y: f32, t: f32) -> Rgb {
     for j in [0., 1.] {
         let u = x * 9. + t * 0.34 + j * 2.;
         let v = y - 0.16 - 0.12 * j - 0.09 * u.sin() - 0.055 * (x * 17. - t * 0.48).cos();
@@ -67,13 +60,21 @@ fn sky(scene: &Landscape, x: f32, y: f32, t: f32, aspect: f32) -> Rgb {
         } else {
             (1. - v * 38.).max(0.)
         };
-        let tint = if j == 0. {
-            [40, 247, 186]
-        } else {
-            scene.violet
-        };
-        color = mix(color, tint, weight.powi(2) * streak * scene.intensity);
+        let tint = if j == 0. { [40, 247, 186] } else { violet };
+        color = mix(color, tint, weight.powi(2) * streak * intensity);
     }
+    color
+}
+
+fn sky(scene: &Landscape, x: f32, y: f32, t: f32, aspect: f32) -> Rgb {
+    let mut color = mix([5, 10, 27], [42, 56, 109], y * 1.5);
+    color = mix(
+        color,
+        [244, 137, 113],
+        ((y - 0.37) * 3.6).clamp(0., 1.).powi(2),
+    );
+    let glow = ((x - 0.76) * aspect).hypot(y - 0.29);
+    color = aurora(color, scene.violet, scene.intensity, x, y, t);
     color = mix(
         color,
         [255, 216, 175],

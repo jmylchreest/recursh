@@ -8,17 +8,21 @@ The journal is authoritative for captured executions. The encrypted import file 
 | --- | --- | --- |
 | Local captures | identity-v1, head-v1 and offset-bound encrypted frames | Read existing v1 installations. Refuse unknown journal versions before appending. |
 | Imported records | imports-v1 | Preserve source IDs and suppression entries through migration. Keep them outside publication. |
-| Index | Binary v2 blocks in `timeline-v1` | Discard incompatible blocks and rebuild on demand. |
+| Index | Binary v4 blocks in `timeline-v1` | Discard incompatible blocks and rebuild on demand. |
 | Shared objects | Signed rosters, requests, batches, deletion markers and checkpoints | Validate against the original version and preserve writer identity. |
-| Offline recovery | Recovery kit plus signed backup-v1 or published batches | Keep an offline reader for every supported backup version. |
+| Offline recovery | Recovery kit plus signed backup-v1, chunked backup-v2 or published batches | Keep an offline reader for every supported backup version. |
+
+Backup v2 stores encrypted batches and a signed inventory. Restore checks every batch and verifies the complete inventory before publishing the restored file. Older binaries cannot read new snapshots.
 
 An absent journal version on an older identity means v1. A guard in this release cannot make earlier binaries understand a future version. No incompatible journal migration runs today.
 
 Cache blocks cover up to 4,096 frames or about 2 MiB of input. The cache authenticates the writer, starting offset, format tag and digest of the source frames. Blocks with fewer than 128 events remain in memory. Missing or unreadable blocks are rebuilt from authenticated journal records. A damaged journal still fails the read.
 
-Binary v2 replaces each legacy JSON block at the same path on the next successful cache write. The authentication tag distinguishes formats. Switching back to an older binary rebuilds the affected blocks again. No journal migration or second cache directory is required.
+Local suggestions use separate encrypted command and timestamp indexes. Imported rows and prefix indexes use 4 MiB pages. Each page authenticates its position and source. An incomplete set falls back to the source data.
 
-Each block contains an Indicis segment, a UTF-8 string dictionary and 40-byte rows. Opening a block validates the dictionary boundaries and row references and indexes execution IDs by writer. Text searches resolve metadata for result keys. Filters can read candidate metadata before repeated commands are collapsed. The picker still scans committed ciphertext and loads the packed blocks into memory. No search process stays alive after it exits.
+Binary v4 replaces each legacy block at the same path on the next successful cache write. The authentication tag distinguishes formats. Switching back to an older binary rebuilds the affected blocks again. No journal migration or second cache directory is required.
+
+Each block contains an Indicis segment, a UTF-8 string dictionary and 43-byte rows. Opening a block validates the dictionary boundaries and row references and indexes execution IDs by writer. Text searches resolve metadata for result keys. Filters can read candidate metadata before repeated commands are collapsed. The picker still scans committed ciphertext and loads the packed blocks into memory. No search process stays alive after it exits.
 
 ## Journal writes
 

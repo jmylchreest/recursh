@@ -3,8 +3,10 @@
 use super::{Error, Event, History, Identity, Key, Result, Store, open, random, seal};
 mod admin;
 mod checkpoint;
+mod compact;
 pub use admin::Summary;
 mod maintenance;
+mod snapshot;
 use age::{pq, secrecy::ExposeSecret};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -18,6 +20,18 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use zeroize::Zeroizing;
+
+#[derive(Clone, Copy)]
+struct BatchLimits {
+    rows: usize,
+    bytes: usize,
+}
+
+// Bound the amount a purge or audience change must rewrite per object.
+const SYNC_LIMITS: BatchLimits = BatchLimits {
+    rows: 1024,
+    bytes: 320 * 1024,
+};
 
 const MAX_OBJECT: u64 = 32 * 1024 * 1024;
 const BAD: Error = Error::Exchange("invalid or unauthenticated exchange object");
@@ -42,7 +56,7 @@ fn decode<T: DeserializeOwned>(v: &[u8]) -> Result<T> {
 fn digest(v: &[u8]) -> String {
     hex::encode(Sha256::digest(v))
 }
-fn read(path: &Path) -> Result<Vec<u8>> {
+fn regular(path: &Path) -> Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -50,6 +64,10 @@ fn read(path: &Path) -> Result<Vec<u8>> {
     if !file.metadata()?.is_file() {
         return Err(BAD);
     }
+    Ok(file)
+}
+fn read(path: &Path) -> Result<Vec<u8>> {
+    let file = regular(path)?;
     let mut bytes = Vec::new();
     file.take(MAX_OBJECT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_OBJECT {
@@ -323,6 +341,8 @@ struct Group {
     automatic: bool,
     #[serde(default)]
     last_sync: Option<u64>,
+    #[serde(default)]
+    last_compact_scan: Option<u64>,
 }
 #[derive(Serialize, Deserialize)]
 struct Batch {
@@ -358,6 +378,7 @@ pub enum Operation {
     Purge(String, bool),
     CheckKey(PathBuf),
     Sync,
+    Compact { dry_run: bool },
     Create(PathBuf),
     Backup(PathBuf),
     Verify(PathBuf, PathBuf),
@@ -430,16 +451,6 @@ impl Store {
         }
         self.replace("group", &data)
     }
-    pub(super) fn restored(&self, key: &Key, history: &mut History) -> Result<()> {
-        let path = self.0.join("restored");
-        if path.try_exists()? {
-            let events: Vec<Event> = decode(&open(key, RESTORED, &read(&path)?)?)?;
-            for event in events {
-                history.insert(event)?;
-            }
-        }
-        Ok(())
-    }
 }
 
 fn batch(
@@ -510,7 +521,15 @@ fn kit_read(file: &Path) -> Result<Kit> {
     decode(&bytes)
 }
 
-struct Session<'a> {
+#[derive(Default)]
+pub(super) struct SharedView {
+    roster: String,
+    sources: HashMap<String, HashSet<String>>,
+    purged: HashSet<(String, String)>,
+    seen: HashMap<String, (u64, i64, i64)>,
+}
+
+pub(super) struct Session<'a> {
     store: &'a Store,
     id: &'a Identity,
     key: &'a Key,
@@ -524,6 +543,7 @@ impl Session<'_> {
             offset: self.store.end(self.key)?,
             automatic: self.store.group(self.key)?.is_none_or(|g| g.automatic),
             last_sync: None,
+            last_compact_scan: None,
         })
     }
     fn commit(&self, group: &Group) -> Result<()> {
@@ -591,7 +611,7 @@ impl Session<'_> {
         self.list(Some(&next))
     }
 
-    fn sync(&self, mut group: Group) -> Result<String> {
+    fn sync(&self, mut group: Group, limits: BatchLimits) -> Result<(String, usize)> {
         let roster = Roster::latest(&self.dir, &group.roster.owner, Some(&group.roster))?;
         if !roster.members.contains(&self.device.public) {
             return Err(Error::Exchange("waiting for owner approval"));
@@ -609,23 +629,14 @@ impl Session<'_> {
             // A wider audience must never receive an earlier unpublished backlog.
             group = self.cursor(roster)?;
             self.commit(&group)?;
-            return Ok("Membership updated. Only future executions will be shared.".into());
+            return Ok((
+                "Membership updated. Only future executions will be shared.".into(),
+                0,
+            ));
         }
         group.roster = roster.clone();
         group.last_sync = Some(now()?);
         let end = self.store.end(self.key)?;
-        let mut events = Vec::new();
-        self.store.visit(self.key, group.offset, end, |e| {
-            e.screen()?;
-            events.push(e);
-            Ok(())
-        })?;
-        if events.is_empty() {
-            self.checkpoint(&roster, &HashSet::new(), &[])?;
-            group.offset = end;
-            self.commit(&group)?;
-            return Ok("No new local executions".into());
-        }
         let recipients = roster
             .members
             .iter()
@@ -639,7 +650,9 @@ impl Session<'_> {
             None
         };
         let mut published = vec![];
-        for chunk in events.chunks(12) {
+        let mut count = 0;
+        self.chunks(group.offset, end, limits, |chunk| {
+            count += chunk.len();
             let data = batch(
                 &self.device,
                 hash.clone(),
@@ -655,18 +668,28 @@ impl Session<'_> {
                     .join(format!("{}-{}.batch", roster.owner, digest(&data))),
                 &data,
             )?;
-        }
-        self.checkpoint(&roster, &HashSet::new(), &published)?;
+            Ok(())
+        })?;
+        let objects = self.checkpoint(&roster, &HashSet::new(), &published)?;
         group.offset = end;
         self.commit(&group)?;
-        Ok(format!(
-            "Published {} executions for {} devices",
-            events.len(),
-            recipients.len()
+        if count == 0 {
+            return Ok(("No new local executions".into(), objects));
+        }
+        Ok((
+            format!(
+                "Published {} executions for {} devices",
+                count,
+                recipients.len()
+            ),
+            objects,
         ))
     }
 
-    fn include(&self, history: &mut History) -> Result<()> {
+    pub(super) fn include(&self, history: &mut History, previous: &mut SharedView) -> Result<bool> {
+        // Keep a local reader on one inventory through its last batch read.
+        let view = self.store.local_file("compaction-view", true)?;
+        view.lock_shared()?;
         let group = self.store.group(self.key)?.ok_or(MISSING)?;
         let roster = Roster::latest(&self.dir, &group.roster.owner, Some(&group.roster))?;
         if !roster.active(&self.device.public) {
@@ -675,20 +698,48 @@ impl Session<'_> {
         let excluded = self.excluded()?;
         let sources = self.verified_sources(&roster, &excluded)?;
         let purged = self.purged(&roster)?;
+        let fingerprint = roster.hash()?;
+        // A changed audience or a retired object can invalidate existing rows.
+        // Only append to the view when every prior source is still eligible.
+        let mut reset = previous.roster != fingerprint
+            || previous.purged != purged
+            || previous.sources.len() != sources.len()
+            || previous
+                .sources
+                .iter()
+                .any(|(writer, old)| sources.get(writer).is_none_or(|new| !old.is_subset(new)));
         let versions = roster.versions(&self.device.public)?;
         let prefix = format!("{}-", roster.owner);
+        let mut seen = HashMap::new();
         for entry in fs::read_dir(&self.dir)? {
+            use std::os::unix::fs::MetadataExt;
             let entry = entry?;
             let name = entry.file_name();
-            let Some(hash) = name
+            if let Some(hash) = name
                 .to_str()
                 .and_then(|s| s.strip_prefix(&prefix))
                 .and_then(|s| s.strip_suffix(".batch"))
-            else {
+            {
+                check_pin(hash)?;
+                let meta = entry.metadata()?;
+                seen.insert(
+                    hash.to_owned(),
+                    (meta.ino(), meta.ctime(), meta.ctime_nsec()),
+                );
+            }
+        }
+        reset |= previous.seen.keys().any(|hash| !seen.contains_key(hash));
+        if reset && !previous.roster.is_empty() {
+            *history = History::default();
+        }
+        let mut pending = Vec::new();
+        for (hash, stamp) in &seen {
+            if !reset && previous.seen.get(hash) == Some(stamp) {
                 continue;
-            };
-            let data = read(&entry.path())?;
-            if digest(&data) != hash {
+            }
+            let data = read(&self.dir.join(format!("{prefix}{hash}.batch")))?;
+
+            if digest(&data) != *hash {
                 return Err(BAD);
             }
             let signed: Signed<Batch> = decode(&data)?;
@@ -699,23 +750,38 @@ impl Session<'_> {
                 .iter()
                 .find(|p| p.writer == signed.body.writer)
                 .ok_or(BAD)?;
-            if excluded.contains(&sender.writer)
+            if sender == &self.device.public
+                || excluded.contains(&sender.writer)
                 || !roster.active(sender)
-                || sources
-                    .get(&sender.writer)
-                    .is_some_and(|set| !set.contains(hash))
             {
                 continue;
             }
+            if sources
+                .get(&sender.writer)
+                .is_some_and(|set| !set.contains(hash))
+            {
+                // A batch may arrive before the checkpoint that authorises it.
+                pending.push(hash.clone());
+                continue;
+            }
             for event in unpack(&signed, sender, &self.device.recipient)? {
-                if sender != &self.device.public
-                    && !purged.contains(&(event.writer.clone(), event.id.clone()))
-                {
+                if !purged.contains(&(event.writer.clone(), event.id.clone())) {
                     history.insert(event)?;
                 }
             }
         }
-        self.store.validate(self.id)
+        self.store.validate(self.id)?;
+        for hash in pending {
+            seen.remove(&hash);
+        }
+        let rebuilt = reset && !previous.roster.is_empty();
+        *previous = SharedView {
+            roster: fingerprint,
+            sources,
+            purged,
+            seen,
+        };
+        Ok(rebuilt)
     }
 
     fn create(&self, file: &Path) -> Result<String> {
@@ -757,105 +823,15 @@ impl Session<'_> {
             .parse()
             .map_err(|_| BAD)
     }
-    fn backup(&self, file: &Path) -> Result<String> {
-        let recipient = self.recovery_recipient()?;
-        let mut events = Vec::new();
-        self.store
-            .visit(self.key, 0, self.store.end(self.key)?, |e| {
-                events.push(e);
-                Ok(())
-            })?;
-        let data = batch(
-            &self.device,
-            "backup-v1".into(),
-            &events,
-            &[recipient],
-            None,
-        )?;
-        self.store.validate(self.id)?;
-        publish(file, &data)?;
-        Ok(format!("Backed up {} local executions", events.len()))
-    }
-    fn recover_batches(dir: &Path, device: &Public, secret: &pq::Identity) -> Result<Vec<Event>> {
-        let pin = digest(secret.to_public().to_string().as_bytes());
-        let mut unique = std::collections::BTreeMap::new();
-        let mut size = 0;
-        for entry in fs::read_dir(dir)? {
-            let path = entry?.path();
-            if path.extension().is_none_or(|s| s != "batch") {
-                continue;
-            }
-            let signed: Signed<Batch> = decode(&read(&path)?)?;
-            if signed.body.writer != device.writer || signed.body.recovery.as_ref() != Some(&pin) {
-                continue;
-            }
-            for event in unpack(&signed, device, secret)? {
-                if let Some(old) = unique.get(&event.id) {
-                    if old != &event {
-                        return Err(BAD);
-                    }
-                    continue;
-                }
-                size += encode(&event)?.len() + 1;
-                if size > 32 * 1024 * 1024 - 32 {
-                    return Err(LIMIT);
-                }
-                unique.insert(event.id.clone(), event);
-            }
-        }
-        if unique.is_empty() {
-            return Err(Error::Exchange("no matching recoverable batches"));
-        }
-        Ok(unique.into_values().collect())
-    }
-
-    fn recover(&self, file: &Path, backup: &Path, restore: bool) -> Result<String> {
-        let kit = kit_read(file)?;
-        let secret = kit.secret.parse::<pq::Identity>().map_err(|_| BAD)?;
-        let mut events = if backup.is_dir() {
-            Self::recover_batches(backup, &kit.device, &secret)?
-        } else {
-            let signed: Signed<Batch> = decode(&read(backup)?)?;
-            if signed.body.roster != "backup-v1" {
-                return Err(BAD);
-            }
-            unpack(&signed, &kit.device, &secret)?
-        };
-        let deletions = self.recovery_deletions(backup, &kit.device)?;
-        let before = events.len();
-        events.retain(|e| !deletions.contains(&e.id));
-        let suppressed = before - events.len();
-        let mut history = History::default();
-        for event in &events {
-            history.insert(event.clone())?;
-        }
-        if restore {
-            if self.device.public.writer == kit.device.writer
-                || self.store.0.join("restored").try_exists()?
-            {
-                return Err(Error::Exchange(
-                    "restore requires a different installation without a previous restore",
-                ));
-            }
-            let raw = Zeroizing::new(encode(&events)?);
-            if raw.len() as u64 + 28 > MAX_OBJECT {
-                return Err(LIMIT);
-            }
-            self.store.validate(self.id)?;
-            self.store
-                .replace("restored", &seal(self.key, RESTORED, &raw)?)?;
-        }
-        Ok(format!(
-            "{} {} executions from {}   {suppressed} suppressed by signed deletions",
-            if restore { "Restored" } else { "Verified" },
-            events.len(),
-            kit.device.fingerprint()?
-        ))
-    }
 }
 
 impl Store {
-    fn session<'a>(&'a self, id: &'a Identity, key: &'a Key, dir: &Path) -> Result<Session<'a>> {
+    pub(super) fn session<'a>(
+        &'a self,
+        id: &'a Identity,
+        key: &'a Key,
+        dir: &Path,
+    ) -> Result<Session<'a>> {
         self.validate(id)?;
         let device = Device::load(self, id, key)?;
         fs::create_dir_all(dir)?;
@@ -936,7 +912,11 @@ impl Store {
             Operation::Tick => {
                 let g = group.ok_or(MISSING)?;
                 if g.due()? {
-                    s.sync(g)
+                    let last_scan = g.last_compact_scan;
+                    let (message, objects) = s.sync(g, SYNC_LIMITS)?;
+                    drop(lock);
+                    s.background_compaction(objects, last_scan);
+                    Ok(message)
                 } else {
                     Ok(String::new())
                 }
@@ -959,7 +939,8 @@ impl Store {
             }
             Operation::Join(owner) => s.invite(&owner, group.as_ref()),
             Operation::Approve(pin) => s.pair(&pin, &group.ok_or(MISSING)?),
-            Operation::Sync => s.sync(group.ok_or(MISSING)?),
+            Operation::Compact { dry_run } => s.compact(&group.ok_or(MISSING)?, dry_run),
+            Operation::Sync => Ok(s.sync(group.ok_or(MISSING)?, SYNC_LIMITS)?.0),
             Operation::Create(path) => s.create(&path),
             Operation::Backup(path) => s.backup(&path),
             Operation::Verify(file, backup) => s.recover(&file, &backup, false),
@@ -976,13 +957,46 @@ impl Store {
         dir: &Path,
         history: &mut History,
     ) -> Result<()> {
-        self.session(id, key, dir)?.include(history)
+        self.session(id, key, dir)?
+            .include(history, &mut SharedView::default())
+            .map(|_| ())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_snapshot_is_readable() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::new(dir.path().join("local"))?;
+        let (id, key) = store.reserve()?;
+        store.finish(&id, Some(&key))?;
+        store.provision(&id, &key)?;
+        let kit = dir.path().join("kit");
+        let path = dir.path().join("legacy");
+        let session = store.session(&id, &key, &dir.path().join("exchange"))?;
+        session.create(&kit)?;
+        publish(
+            &path,
+            &batch(
+                &session.device,
+                "backup-v1".into(),
+                &[],
+                &[session.recovery_recipient()?],
+                None,
+            )?,
+        )?;
+        assert!(
+            session
+                .recover(&kit, &path, false)?
+                .starts_with("Verified 0")
+        );
+        store.replace("restored", &seal(&key, RESTORED, b"[]")?)?;
+        assert!(store.history(&id, &key)?.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn signed_roster_grows_past_64_without_granting_old_batches() -> Result<()> {
@@ -1041,3 +1055,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod benchmark;

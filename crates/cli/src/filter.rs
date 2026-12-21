@@ -1,10 +1,11 @@
+mod ranges;
 use anyhow::{Context, Result, ensure};
 use clap::Args;
+use ranges::{Range, Since};
 use recursh_core::{EventRef, History};
 use std::{
     env,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Args, Default)]
@@ -21,8 +22,12 @@ pub struct Filters {
     session: bool,
     #[arg(long, conflicts_with = "success")]
     failed: bool,
+    /// Exit code, comparison or inclusive range.
+    #[arg(long, allow_hyphen_values = true)]
+    exit: Option<String>,
+    /// Exact recorded username across eligible hosts.
     #[arg(long)]
-    exit: Option<i32>,
+    user: Vec<String>,
     /// Maximum age such as 30m or 7d.
     #[arg(long)]
     since: Option<String>,
@@ -34,7 +39,7 @@ pub struct Filters {
     pub device: Option<String>,
     /// Treat all query terms literally.
     #[arg(long)]
-    literal: bool,
+    pub(super) literal: bool,
     #[arg(skip)]
     pub writer: Option<String>,
     #[arg(skip)]
@@ -45,39 +50,27 @@ pub struct Filters {
 #[derive(Default)]
 pub struct Query {
     pub text: String,
-    host: Option<String>,
-    exit: Option<i32>,
-    since: Option<i64>,
-    duration: Option<(bool, u64)>,
+    host: Vec<String>,
+    users: Vec<String>,
+    exit: Option<Range<i32>>,
+    since: Option<Since>,
+    duration: Option<Range<u64>>,
     exclude: Vec<String>,
     cwd: Option<PathBuf>,
     project: Option<PathBuf>,
 }
-fn micros(value: &str) -> Result<u64> {
-    let pos = value
-        .find(|c: char| !c.is_ascii_digit())
-        .context("duration requires a unit")?;
-    let (n, unit) = value.split_at(pos);
-    let scale = match unit {
-        "us" => 1,
-        "ms" => 1000,
-        "s" => 1_000_000,
-        "m" => 60_000_000,
-        "h" => 3_600_000_000,
-        "d" => 86_400_000_000,
-        "w" => 604_800_000_000,
-        _ => anyhow::bail!("use us, ms, s, m, h, d or w"),
-    };
-    n.parse::<u64>()?
-        .checked_mul(scale)
-        .context("duration too large")
+impl Query {
+    pub fn moving(&self) -> bool {
+        self.since.as_ref().is_some_and(Since::moving)
+    }
 }
 impl Filters {
     pub fn parse(&self, text: &str) -> Result<Query> {
         let mut q = Query {
-            exit: self.exit,
+            users: self.user.clone(),
             ..Query::default()
         };
+        let mut exit = self.exit.as_deref();
         if self.cwd {
             q.cwd = Some(env::current_dir()?);
         }
@@ -89,34 +82,50 @@ impl Filters {
                 words.push(word);
             } else if let Some(value) = word.strip_prefix('\\') {
                 words.push(value);
+            } else if let Some(value) = word
+                .strip_prefix("user:")
+                .or_else(|| word.strip_prefix("$user:"))
+            {
+                q.users.push(value.to_owned());
             } else if let Some(value) = word.strip_prefix("since:") {
                 since = Some(value);
             } else if let Some(value) = word.strip_prefix("duration:") {
                 duration = Some(value);
             } else if let Some(value) = word.strip_prefix("exit:") {
-                q.exit = Some(value.parse()?);
+                exit = Some(value);
             } else if let Some(value) = word.strip_prefix("cwd:") {
                 q.cwd = Some(value.into());
             } else if let Some(value) = word.strip_prefix("project:") {
                 q.project = Some(value.into());
             } else if let Some(value) = word.strip_prefix('@') {
-                q.host = Some(value.to_owned());
+                q.host.push(value.to_owned());
             } else if let Some(value) = word.strip_prefix('!').filter(|s| !s.is_empty()) {
                 q.exclude.push(value.to_owned());
             } else {
                 words.push(word);
             }
         }
-        if let Some(value) = since {
-            let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_micros())?;
-            q.since = Some(now.saturating_sub(i64::try_from(micros(value)?)?));
-        }
-        if let Some(value) = duration {
-            ensure!(value.starts_with(['<', '>']), "duration requires < or >");
-            q.duration = Some((value.starts_with('>'), micros(&value[1..])?));
-        }
+        q.since = since.map(Since::parse).transpose()?;
+        q.duration = duration.map(ranges::duration).transpose()?;
+        q.exit = exit.map(ranges::exit).transpose()?;
         q.text = words.join(" ");
         Ok(q)
+    }
+}
+#[derive(Default)]
+pub struct Narrow {
+    prefix: String,
+    candidates: recursh_core::CandidateSet,
+}
+impl Narrow {
+    fn prepare(&mut self, text: &str) {
+        // Only text failures are monotonic on extension. Never remember
+        // filter failures, rank cutoffs or collapsed duplicates.
+        if !text.starts_with(&self.prefix) {
+            self.candidates.clear();
+        }
+        self.prefix.clear();
+        self.prefix.push_str(text);
     }
 }
 impl super::View {
@@ -143,36 +152,129 @@ impl super::View {
                         .any(|p| p.file_name() == Some(root.as_os_str()))
                 }
             })
-            && q.host.as_ref().is_none_or(|h| e.host == h)
-            && q.exit.is_none_or(|exit| e.exit == exit)
-            && q.since.is_none_or(|since| e.start_us >= since)
-            && q.duration.is_none_or(|(greater, n)| {
-                if greater {
-                    e.duration_us > n
-                } else {
-                    e.duration_us < n
-                }
-            })
+            && (q.host.is_empty() || q.host.iter().any(|h| e.matches_host(h)))
+            && (q.users.is_empty()
+                || e.username()
+                    .is_some_and(|name| q.users.iter().any(|u| u == name)))
+            && q.exit
+                .as_ref()
+                .is_none_or(|range| e.exit >= 0 && range.contains(e.exit))
+            && q.since
+                .as_ref()
+                .is_none_or(|since| since.matches(e.start_us))
+            && q.duration
+                .as_ref()
+                .is_none_or(|range| e.duration_us.is_some_and(|us| range.contains(us)))
             && !q.exclude.iter().any(|term| e.command.contains(term))
     }
-    pub fn results<'a>(&self, h: &'a History, text: &str, all: bool) -> Result<Vec<EventRef<'a>>> {
-        let q = self.filters.parse(text)?;
+    pub fn results<'a>(
+        &self,
+        h: &'a History,
+        q: &Query,
+        matcher: &crate::matching::Matcher,
+        all: bool,
+    ) -> Result<Vec<EventRef<'a>>> {
+        self.narrowed(h, q, matcher, all, &mut Narrow::default())
+    }
+    pub fn narrowed<'a>(
+        &self,
+        h: &'a History,
+        q: &Query,
+        matcher: &crate::matching::Matcher,
+        all: bool,
+        narrow: &mut Narrow,
+    ) -> Result<Vec<EventRef<'a>>> {
         let f = &self.filters;
         let filtered = self.success
-            || self.host.is_some()
+            || self.local_host().is_some()
+            || !self.host.is_empty()
             || f.project
             || f.failed
             || f.writer.is_some()
             || f.session_id.is_some()
-            || q.host.is_some()
+            || !q.host.is_empty()
+            || !q.users.is_empty()
             || q.cwd.is_some()
             || q.project.is_some()
             || q.exit.is_some()
             || q.since.is_some()
             || q.duration.is_some()
             || !q.exclude.is_empty();
+        if !matcher.indexed() && matcher.mode == crate::matching::Mode::Smart {
+            return Ok(h.recent("", self.limit as usize, !all, |e| {
+                (!filtered || self.matches(e, q)) && matcher.penalty(e.command).is_some()
+            })?);
+        }
+        if !matcher.indexed() {
+            let limit = self.limit as usize;
+            let mut hits = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            let mut cutoff = None;
+            // Merge bounded batches so a better match can win even at the
+            // oldest end of history. Filter before collapsing executions.
+            let mut scores = std::collections::HashMap::new();
+            let mut sample = 0;
+            let mut cache = true;
+            narrow.prepare(&q.text);
+            let word = q
+                .text
+                .split_whitespace()
+                .max_by_key(|w| w.len())
+                .unwrap_or_default();
+            h.refine(&mut narrow.candidates, word, |e| {
+                if filtered && !self.matches(&e.event(), q) {
+                    return true;
+                }
+                // Avoid a hash lookup on every execution in mostly unique histories.
+                let score = if cache {
+                    let result = *scores
+                        .entry(e.command)
+                        .or_insert_with(|| matcher.penalty(e.command));
+                    sample += 1;
+                    cache = scores.len() < 16384 && (sample != 1024 || scores.len() < 980);
+                    result
+                } else {
+                    matcher.penalty(e.command)
+                };
+                let Some(score) = score else {
+                    return false;
+                };
+                let rank = (score, std::cmp::Reverse(e.start_us), e.writer, e.id);
+                if cutoff.is_some_and(|worst| rank >= worst) {
+                    return true;
+                }
+                hits.push((rank, e));
+                if hits.len() == 2 * limit.max(1024) {
+                    // Select the best half in linear time. If there are fewer
+                    // than limit distinct commands there, the tail still matters.
+                    hits.select_nth_unstable_by_key(limit, |row| row.0);
+                    if !all {
+                        seen.clear();
+                        if !hits[..limit].iter().all(|(_, e)| seen.insert(e.command)) {
+                            hits.sort_unstable_by_key(|row| row.0);
+                            seen.clear();
+                            hits.retain(|(_, e)| seen.insert(e.command));
+                        }
+                    }
+                    hits.truncate(limit);
+                    if hits.len() == limit {
+                        cutoff = hits.iter().map(|row| row.0).max();
+                    }
+                }
+                true
+            })?;
+            hits.sort_unstable_by_key(|row| row.0);
+            seen.clear();
+            return Ok(hits
+                .into_iter()
+                .map(|(_, e)| e)
+                .filter(|e| all || seen.insert(e.command))
+                .take(limit)
+                .map(recursh_core::Candidate::event)
+                .collect());
+        }
         if filtered {
-            Ok(h.recent(&q.text, self.limit as usize, !all, |e| self.matches(e, &q))?)
+            Ok(h.recent(&q.text, self.limit as usize, !all, |e| self.matches(e, q))?)
         } else {
             Ok(h.search(&q.text, self.limit as usize, !all)?)
         }
@@ -201,6 +303,105 @@ impl super::View {
         }
         if let Some(name) = &self.filters.device {
             self.filters.writer = Some(store.writer_for(id, key, name)?);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        View,
+        matching::{Matcher, Mode},
+    };
+    #[test]
+    fn narrowing_matches_full_ranking_across_edits_and_live_inserts() -> Result<()> {
+        let view = View {
+            limit: 7,
+            ..View::default()
+        };
+        let mut h = History::default();
+        let mut narrow = Narrow::default();
+        for i in 0..4200 {
+            h.insert(recursh_core::Event {
+                writer: "a".into(),
+                id: i.to_string(),
+                command: format!("git status {}", i % 20),
+                host: if i % 3 == 0 { "a" } else { "b" }.into(),
+                session: String::new(),
+                shell: String::new(),
+                version: String::new(),
+                executable: String::new(),
+                logical: String::new(),
+                physical: None,
+                user: None,
+                start_us: i,
+                duration_us: Some(0),
+                exit: 0,
+            })?;
+        }
+        // Seal the first batch to exercise the Indicis stream before live inserts.
+        h.search("", 1, false)?;
+        for text in [
+            "status git @a",
+            "g",
+            "gs @a",
+            "gs1",
+            "gs19",
+            "git",
+            "git s",
+            "git st",
+            "Git",
+            "git status 4",
+        ] {
+            let q = view.filters.parse(text)?;
+            let m = Matcher::new(Mode::Fuzzy, &q.text);
+            for all in [false, true] {
+                let mut expected = h
+                    .events()
+                    .filter(|e| view.matches(e, &q))
+                    .filter_map(|e| {
+                        Some((
+                            (
+                                m.penalty(e.command)?,
+                                std::cmp::Reverse(e.start_us),
+                                e.writer,
+                                e.id,
+                            ),
+                            e,
+                        ))
+                    })
+                    .collect::<Vec<_>>();
+                expected.sort_unstable_by_key(|e| e.0);
+                let mut seen = std::collections::HashSet::new();
+                let expected = expected
+                    .into_iter()
+                    .map(|(_, e)| e)
+                    .filter(|e| all || seen.insert(e.command))
+                    .take(7);
+                assert!(
+                    view.narrowed(&h, &q, &m, all, &mut narrow)?
+                        .into_iter()
+                        .eq(expected)
+                );
+            }
+            h.insert(recursh_core::Event {
+                writer: "b".into(),
+                id: text.into(),
+                command: "git status 4".into(),
+                host: "a".into(),
+                session: String::new(),
+                shell: String::new(),
+                version: String::new(),
+                executable: String::new(),
+                logical: String::new(),
+                physical: None,
+                user: None,
+                start_us: 5000,
+                duration_us: None,
+                exit: -1,
+            })?;
         }
         Ok(())
     }

@@ -19,7 +19,7 @@ impl<'a> Stats<'a> {
         *self.hosts.entry(row.host).or_default() += 1;
         *self.commands.entry(row.command).or_default() += 1;
         self.total += 1;
-        self.micros += u128::from(row.duration_us);
+        self.micros += u128::from(row.duration_us.unwrap_or_default());
         if row.exit >= 0 {
             self.known += 1;
             self.ok += u64::from(row.exit == 0);
@@ -109,8 +109,9 @@ mod tests {
                 shell: "zsh",
                 command: "echo\x1b",
                 host: "host",
+                user: None,
                 start: time::OffsetDateTime::UNIX_EPOCH + time::Duration::days(day),
-                duration_us: 1_500_000,
+                duration_us: Some(1_500_000),
                 exit,
             });
         }

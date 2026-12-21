@@ -6,6 +6,7 @@ mod console;
 mod credentials;
 mod filter;
 mod import;
+mod matching;
 mod picker;
 mod recap;
 #[cfg(target_os = "linux")]
@@ -13,6 +14,7 @@ mod secret_service;
 mod setup;
 mod sharing;
 mod shells;
+mod suggest;
 use recursh_store::exchange::Operation;
 
 use anyhow::{Context, Result, ensure};
@@ -40,15 +42,18 @@ struct Cli {
 enum Action {
     #[command(hide = true, name = "__hook")]
     Hook {
-        #[arg(value_parser=["initialize","capture","select","publish"])]
+        #[arg(value_parser=["initialize","capture","select","publish","suggest"])]
         mode: String,
         #[arg(long, default_value = "zsh")]
         shell: String,
     },
     /// Recap a year of history, or preview with --demo.
     Recap(recap::Options),
-    /// Find distinct commands containing all literal fragments.
+    /// Find distinct commands matching all fragments.
     Search {
+        /// Override the matching mode.
+        #[arg(long, value_enum)]
+        mode: Option<matching::Mode>,
         /// Keep repeated executions.
         #[arg(long)]
         all: bool,
@@ -104,6 +109,12 @@ enum Action {
     },
     /// Publish encrypted history or check local exchange progress.
     Sync {
+        /// Combine small published batches from this writer without flushing pending history.
+        #[arg(long, conflicts_with_all = ["status", "auto", "manual"])]
+        compact: bool,
+        /// Preview compaction without changing published files.
+        #[arg(long, requires = "compact")]
+        dry_run: bool,
         /// Show the publication mode and local backlog.
         #[arg(long,conflicts_with_all=["auto","manual"])]
         status: bool,
@@ -151,6 +162,10 @@ struct Scope {
 }
 #[derive(Args, Default)]
 struct View {
+    #[arg(skip)]
+    mode: Option<matching::Mode>,
+    #[arg(skip)]
+    picker_host: Option<String>,
     #[command(flatten)]
     filters: filter::Filters,
     #[command(flatten)]
@@ -158,9 +173,9 @@ struct View {
     /// Only include successful executions.
     #[arg(long)]
     success: bool,
-    /// Match the recorded hostname exactly.
+    /// Match a recorded hostname exactly. Repeat to include more hosts.
     #[arg(long)]
-    host: Option<String>,
+    host: Vec<String>,
     #[arg(long,default_value_t=20,value_parser=clap::value_parser!(u32).range(1..=10000))]
     limit: u32,
     /// Write one JSON record per line.
@@ -172,12 +187,21 @@ impl Scope {
         if self.shared || self.local {
             return Ok(self.shared);
         }
-        config::Config::load()?.global()
+        Ok(config::Config::load()?.global())
     }
 }
 impl View {
+    fn local_host(&self) -> Option<&str> {
+        if self.scope.shared {
+            None
+        } else {
+            self.picker_host.as_deref()
+        }
+    }
     fn eligible(&self, e: &recursh_core::EventRef<'_>) -> bool {
-        (!self.success || e.exit == 0) && self.host.as_ref().is_none_or(|h| h == e.host)
+        (!self.success || e.exit == 0)
+            && self.local_host().is_none_or(|host| host == e.hostname())
+            && (self.host.is_empty() || self.host.iter().any(|h| e.matches_host(h)))
     }
 }
 fn password(prompt: &str) -> Result<Zeroizing<String>> {
@@ -239,17 +263,24 @@ fn capture(store: &Store, id: &Identity, shell: &str) -> Result<()> {
         command: command.into(),
         logical: logical.into(),
         physical: (!physical.is_empty()).then(|| physical.into()),
+        user: ["USER", "LOGNAME", "USERNAME"]
+            .iter()
+            .find_map(|key| std::env::var(key).ok().filter(|s| !s.is_empty())),
         host: host.into(),
         session: session.into(),
         shell: shell.into(),
         version: version.into(),
         executable: exe.into(),
         start_us,
-        duration_us,
+        duration_us: Some(duration_us),
         exit: status.parse()?,
     };
     let key = cached(id)?;
-    store.append(id, &key, &event)?;
+    match store.append(id, &key, &event) {
+        Err(recursh_store::Error::Busy) => std::process::exit(75),
+        Err(recursh_store::Error::Policy(recursh_core::Error::Private)) => std::process::exit(77),
+        result => result?,
+    }
     // The capture is durable even when the directory transport is unavailable.
     if store.publication_due(&key).unwrap_or(false)
         && let Ok(bin) = env::current_exe()
@@ -270,6 +301,7 @@ fn capture(store: &Store, id: &Identity, shell: &str) -> Result<()> {
 /// Reports command, credential, storage and terminal errors to the caller.
 pub fn run() -> Result<()> {
     let action = Cli::parse().action.unwrap_or_else(|| Action::Search {
+        mode: None,
         interactive: io::stdin().is_terminal() && io::stdout().is_terminal(),
         query: String::new(),
         all: false,
@@ -294,11 +326,11 @@ pub fn run() -> Result<()> {
         }
         return Ok(());
     }
-    if matches!(&action, Action::Hook{mode,..} if mode=="capture") {
+    if matches!(&action, Action::Hook{mode,..} if mode=="capture" || mode=="suggest") {
         // The shell must regain its prompt even if a credential provider stalls.
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_secs(1));
-            std::process::exit(1);
+            std::process::exit(124);
         });
     }
     let root = Root::State.resolve()?;
@@ -378,6 +410,11 @@ fn dispatch(action: Action, store: &Store, id: &Identity) -> Result<()> {
     }
     let op = match action {
         Action::Devices { command } => command.map_or(Operation::Devices, Into::into),
+        Action::Sync {
+            compact: true,
+            dry_run,
+            ..
+        } => Operation::Compact { dry_run },
         Action::Sync { status: true, .. } => Operation::Progress,
         Action::Sync { auto: true, .. } => Operation::Automatic(true),
         Action::Sync { manual: true, .. } => Operation::Automatic(false),
@@ -413,10 +450,13 @@ fn read_key(action: &Action, id: &Identity) -> Result<Key> {
         Err(_) => anyhow::bail!("locked, run recursh unlock"),
     }
 }
-fn read_history(action: Action, store: &Store, id: &Identity) -> Result<()> {
-    let mut out = io::stdout();
-    let key = read_key(&action, id)?;
-    let global = match &action {
+fn open_history<'a>(
+    action: &Action,
+    store: &'a Store,
+    id: &'a Identity,
+    key: &'a Key,
+) -> Result<(recursh_store::LiveHistory<'a>, bool)> {
+    let global = match action {
         Action::Recap(opts) => opts.scope.global()?,
         Action::Audit { shared, .. } => *shared,
         Action::Search { view, .. } | Action::History { view } | Action::Stats { view, .. } => {
@@ -425,20 +465,42 @@ fn read_history(action: Action, store: &Store, id: &Identity) -> Result<()> {
         _ => Scope::default().global()?,
     };
     // Global is a search preference even when no peer exchange exists yet.
-    let shared = global && (matches!(action, Action::Audit { .. }) || store.enrolled(id, &key)?);
+    let shared = global && (matches!(action, Action::Audit { .. }) || store.enrolled(id, key)?);
     let dir = shared.then(|| Root::Data.resolve()).transpose()?;
-    let mut live =
-        recursh_store::LiveHistory::cached(store, id, &key, dir, Root::Cache.resolve().ok())?;
+    let show_progress = matches!(
+        action,
+        Action::Search {
+            interactive: true,
+            ..
+        }
+    ) || matches!(action, Action::Hook {mode,..} if mode=="select");
+    let live = picker::loading(show_progress, || {
+        recursh_store::LiveHistory::cached(store, id, key, dir, Root::Cache.resolve().ok())
+    })?;
+    Ok((live, global))
+}
+
+fn read_history(action: Action, store: &Store, id: &Identity) -> Result<()> {
+    let mut out = io::stdout();
+    let key = read_key(&action, id)?;
+    if matches!(&action,Action::Hook{mode,..} if mode=="suggest") {
+        return suggest::run(&action, store, id, &key);
+    }
+    let (mut live, global) = open_history(&action, store, id, &key)?;
     let history = live.history();
     let check = || store.validate(id);
     let (mut view, query, all, interactive, widget) = match action {
         Action::Recap(opts) => return opts.run(Some(history)),
         Action::Search {
-            view,
+            mode,
+            mut view,
             query,
             all,
             interactive,
-        } => (view, query, all, interactive, false),
+        } => {
+            view.mode = mode;
+            (view, query, all, interactive, false)
+        }
         Action::History { view } => (view, String::new(), true, false, false),
         Action::Hook { .. } => {
             let mut seed = String::new();
@@ -480,6 +542,7 @@ fn read_history(action: Action, store: &Store, id: &Identity) -> Result<()> {
     view.prepare(store, id, &key)?;
     if interactive {
         view.scope.shared = global;
+        view.picker_host = Some(gethostname::gethostname().to_string_lossy().into_owned());
         ensure!(query.len() <= 4096, "initial query too long");
         if let Some(selection) = picker::pick(&mut live, view, query, all, widget, || {
             if store.enrolled(id, &key)? {
@@ -496,7 +559,10 @@ fn read_history(action: Action, store: &Store, id: &Identity) -> Result<()> {
             }
         }
     } else {
-        let rows = view.results(history, &query, all)?;
+        let parsed = view.filters.parse(&query)?;
+        let matcher =
+            matching::Matcher::new(view.mode.unwrap_or(matching::Mode::Literal), &parsed.text);
+        let rows = view.results(history, &parsed, &matcher, all)?;
         check()?;
         if view.json {
             for e in rows {

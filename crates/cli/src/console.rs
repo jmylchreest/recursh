@@ -127,6 +127,10 @@ fn fields(out: &mut impl Write, rows: &[Field], width: Option<usize>) -> io::Res
 }
 
 pub fn age(us: i64) -> String {
+    age_as(us, crate::config::Age::Auto)
+}
+pub fn age_as(us: i64, style: crate::config::Age) -> String {
+    use crate::config::Age;
     if us == 0 {
         return "?".into();
     }
@@ -137,9 +141,22 @@ pub fn age(us: i64) -> String {
     let Ok(start) = u64::try_from(us / 1_000_000) else {
         return "?".into();
     };
+    if style == Age::Iso || (style == Age::Auto && now.saturating_sub(start) >= 604_800) {
+        let Ok(dt) = time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(us) * 1000) else {
+            return "?".into();
+        };
+        return if style == Age::Iso {
+            format!("{}T{:02}:{:02}Z", dt.date(), dt.hour(), dt.minute())
+        } else {
+            dt.date().to_string()
+        };
+    }
     let Some(s) = now.checked_sub(start) else {
         return "future".into();
     };
+    if style == Age::Seconds {
+        return format!("{s}s");
+    }
     match s {
         0..=59 => format!("{s}s"),
         60..=3599 => format!("{}m", s / 60),
@@ -159,7 +176,15 @@ pub fn events(out: &mut impl Write, events: &[recursh_core::EventRef<'_>]) -> io
                 0 => "ok".into(),
                 code => format!("!{code}"),
             };
-            let cells = [age(e.start_us), display(e.host), result];
+            let cells = [
+                age(e.start_us),
+                if e.hostname().is_empty() {
+                    "unknown".into()
+                } else {
+                    display(e.hostname())
+                },
+                result,
+            ];
             for (size, cell) in sizes.iter_mut().zip(&cells) {
                 *size = (*size).max(cell.width());
             }
@@ -238,7 +263,7 @@ pub fn status(store: Option<&Store>, verbose: bool, json: bool) -> Result<()> {
                 }
                 rows.push(Field::new(
                     "History",
-                    format!("{} executions", state.executions),
+                    format!("{} captured, {} imported", state.executions, state.imported),
                 ));
                 rows.push(Field::new("Sharing", state.sharing()));
                 rows.push(Field::new("Sync", state.progress()));
@@ -289,6 +314,14 @@ pub fn status(store: Option<&Store>, verbose: bool, json: bool) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn calendar_ages() {
+        use crate::config::Age;
+        let timestamp = 1_700_000_000_000_000;
+        assert_eq!(super::age_as(timestamp, Age::Iso), "2023-11-14T22:13Z");
+        assert_eq!(super::age_as(timestamp, Age::Auto), "2023-11-14");
+        assert_eq!(super::age_as(0, Age::Seconds), "?");
+    }
     use super::*;
 
     fn render(rows: &[Field], width: Option<usize>) -> String {

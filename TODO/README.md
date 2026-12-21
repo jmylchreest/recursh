@@ -15,11 +15,13 @@ For shipped features, see the [changelog](../CHANGELOG.md). Use synthetic histor
 - [ ] Show execution counts, success rate, timing and origin in expanded search. Keep inline search compact.
 - [ ] Test Ctrl-S for switching search modes, including terminal flow control. Explore Ctrl-Y for copy and Ctrl-X for a removal preview with confirmation.
 - [ ] Measure input lighting over SSH and terminal multiplexers. Measure output costs before adding graphics protocols. Keep history and hostnames out of graphics payloads.
-- [ ] Test live PowerShell and macOS Keychain sessions.
+- [ ] Test interactive PowerShell editing and macOS Keychain sessions. CI checks PowerShell bindings, capture and suggestions on Linux.
 - [ ] Add Windows credential storage, file locking, terminal support and release tests.
 
 ## Privacy, sync and recovery
 
+- [ ] Feature [host pairing and history sync](../docs/sharing.md) in the installation and usage guides and on the website. Walk through fingerprint verification, approval and finding a sample command on a second host.
+- [ ] Give worked examples for S3, Syncthing and rsync. Show how to transfer only the data directory in both directions. Explain what stays private on each host, how each host builds its own index and which metadata the transport can see.
 - [ ] Report publication ranges, checkpoint age, local receipt time, gaps and clock skew separately.
 - [ ] Test deletion markers against late arrivals and old snapshots. Exercise unauthorised deletion, interrupted rewrites and offline writers. Report outstanding revocations and recovery coverage.
 - [ ] Test Syncthing, two-pass rsync, outages and fresh-machine restore with three writers.

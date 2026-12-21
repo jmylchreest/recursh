@@ -47,9 +47,10 @@ impl Host {
             version: "5.9".into(),
             executable: "/bin/zsh".into(),
             physical: None,
+            user: None,
             logical: "/private".into(),
             start_us: 10,
-            duration_us: 123,
+            duration_us: Some(123),
             exit: 0,
         };
         self.store.append(&self.id, &self.key, &e).unwrap();
@@ -82,6 +83,14 @@ fn signed_pairing_and_repeatable_replication() {
     b.record("echo second-canary");
     for h in [&a, &b, &b, &a] {
         h.run(Operation::Sync).unwrap();
+    }
+    let mut live =
+        recursh_store::LiveHistory::new(&a.store, &a.id, &a.key, Some(a.dir.clone())).unwrap();
+    assert_eq!(live.history().len(), 3);
+    for _ in 0..3 {
+        b.run(Operation::Sync).unwrap();
+        live.refresh().unwrap();
+        assert_eq!(live.history().len(), 3);
     }
     assert_eq!(a.count(true), 3);
     assert_eq!(b.count(true), 2);
@@ -128,11 +137,7 @@ fn restore_keeps_fresh_identity_and_never_republishes() {
     c.run(Operation::Restore(kit.clone(), a.dir.clone()))
         .unwrap();
     assert_eq!(c.count(false), 1);
-    assert!(
-        !fs::read_to_string(&backup)
-            .unwrap()
-            .contains("recovery-canary")
-    );
+    assert!(!String::from_utf8_lossy(&fs::read(&backup).unwrap()).contains("recovery-canary"));
     a.run(Operation::Verify(kit.clone(), backup.clone()))
         .unwrap();
     b.run(Operation::Restore(kit.clone(), backup.clone()))
@@ -193,7 +198,12 @@ fn local_until_enrolled_then_automatic_and_revocable() {
     tick(&a);
     assert_eq!(c.count(true), 1);
     assert!(b.run(Operation::Revoke(c.pin())).is_err());
+    let mut live =
+        recursh_store::LiveHistory::new(&b.store, &b.id, &b.key, Some(b.dir.clone())).unwrap();
+    assert!(!live.dialog_stale().unwrap());
     a.run(Operation::Revoke(b.pin())).unwrap();
+    assert!(live.dialog_stale().unwrap());
+    assert!(live.refresh().is_err());
     assert!(b.run(Operation::Sync).is_err());
     c.run(Operation::Sync).unwrap();
     assert_eq!(c.count(true), 1);
@@ -231,7 +241,12 @@ fn purge_preserves_cursor_and_rejects_replayed_history() {
     let old = fs::read(&path).unwrap();
     a.run(Operation::Purge(id.clone(), true)).unwrap();
     assert_eq!(b.count(true), 2);
+    let mut peer =
+        recursh_store::LiveHistory::new(&b.store, &b.id, &b.key, Some(b.dir.clone())).unwrap();
+    assert_eq!(peer.history().len(), 2);
     a.run(Operation::Purge(id, false)).unwrap();
+    peer.refresh().unwrap();
+    assert_eq!(peer.history().len(), 1);
     a.id = a.store.identity().unwrap();
     assert_eq!(a.count(false), 1);
     assert_eq!(b.count(true), 1);
@@ -350,4 +365,219 @@ fn local_visibility_and_recovery_honour_deletions() {
     assert_eq!(b.count(true), 0);
     c.run(Operation::Restore(kit, backup)).unwrap();
     assert_eq!(c.count(false), 0);
+}
+
+#[test]
+#[ignore = "large encrypted backup round trip"]
+fn large_backup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Host::new(tmp.path(), "a");
+    let b = Host::new(tmp.path(), "b");
+    let kit = tmp.path().join("kit");
+    let file = tmp.path().join("backup");
+    a.run(Operation::Create(kit.clone())).unwrap();
+    for _ in 0..70 {
+        a.record(&"a".repeat(512 * 1024));
+    }
+    a.run(Operation::Backup(file.clone())).unwrap();
+    assert!(file.metadata().unwrap().len() > 64 * 1024 * 1024);
+    b.run(Operation::Restore(kit, file)).unwrap();
+    assert_eq!(b.store.history(&b.id, &b.key).unwrap().len(), 70);
+}
+#[test]
+fn missing_chunk_and_truncation_do_not_publish() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Host::new(tmp.path(), "a");
+    let b = Host::new(tmp.path(), "b");
+    let kit = tmp.path().join("kit");
+    let file = tmp.path().join("backup");
+    a.run(Operation::Create(kit.clone())).unwrap();
+    a.record("echo command");
+    a.run(Operation::Backup(file.clone())).unwrap();
+    let bytes = fs::read(&file).unwrap();
+    let n = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    for bad in [
+        &bytes[..bytes.len() - 2],
+        &[&bytes[..8], &bytes[12 + n..]].concat()[..],
+    ] {
+        fs::write(&file, bad).unwrap();
+        assert!(
+            b.run(Operation::Restore(kit.clone(), file.clone()))
+                .is_err()
+        );
+        assert!(!tmp.path().join("b/restored").exists());
+    }
+    fs::write(&file, bytes).unwrap();
+    b.run(Operation::Restore(kit, file)).unwrap();
+    assert_eq!(b.count(false), 1);
+}
+
+#[test]
+fn sync_splits_large_commands_and_flushes_the_tail_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Host::new(tmp.path(), "a");
+    let b = Host::new(tmp.path(), "b");
+    a.run(Operation::CreateGroup).unwrap();
+    b.run(Operation::Join(a.pin())).unwrap();
+    a.run(Operation::Approve(b.pin())).unwrap();
+    b.run(Operation::Sync).unwrap();
+    let commands = [
+        "x".repeat(180 * 1024),
+        "y".repeat(180 * 1024),
+        "z".repeat(400 * 1024),
+        "echo tail".into(),
+    ];
+    for command in &commands {
+        a.record(command);
+    }
+    let batches = || {
+        fs::read_dir(&a.dir)
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext == "batch")
+            })
+            .count()
+    };
+    a.run(Operation::Sync).unwrap();
+    assert_eq!(batches(), 4);
+    a.run(Operation::Sync).unwrap();
+    assert_eq!(batches(), 4);
+    let mut history = History::default();
+    b.store
+        .include_shared(&b.id, &b.key, &b.dir, &mut history)
+        .unwrap();
+    assert_eq!(history.len(), commands.len());
+    for command in commands {
+        assert!(history.events().any(|row| row.command == command));
+    }
+}
+
+fn published_files(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let p = entry.unwrap().path();
+            let bytes = fs::read(&p).unwrap();
+            (p, bytes)
+        })
+        .collect()
+}
+
+#[test]
+fn compact_keeps_audiences_pending_commands_and_recovery_separate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Host::new(tmp.path(), "a");
+    let b = Host::new(tmp.path(), "b");
+    let c = Host::new(tmp.path(), "c");
+    a.run(Operation::CreateGroup).unwrap();
+    let send = |command| {
+        a.record(command);
+        a.run(Operation::Sync).unwrap();
+    };
+    send("before-join-1");
+    send("before-join-2");
+    b.run(Operation::Join(a.pin())).unwrap();
+    a.run(Operation::Approve(b.pin())).unwrap();
+    b.run(Operation::Sync).unwrap();
+    b.record("peer");
+    b.run(Operation::Sync).unwrap();
+    send("no-recovery-1");
+    send("no-recovery-2");
+    let kit = tmp.path().join("offline");
+    a.run(Operation::Create(kit.clone())).unwrap();
+    send("recoverable-1");
+    send("recoverable-2");
+    let mut live =
+        recursh_store::LiveHistory::new(&b.store, &b.id, &b.key, Some(b.dir.clone())).unwrap();
+    let commands = |h: &History| {
+        h.events()
+            .map(|e| e.command.to_owned())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let expected = commands(live.history());
+    assert_eq!(expected.len(), 5);
+    a.record("still-private");
+    let before = published_files(&a.dir);
+    assert_eq!(
+        a.run(Operation::Compact { dry_run: true }).unwrap(),
+        "Would compact 2 batches into 1"
+    );
+    assert_eq!(before, published_files(&a.dir));
+    assert_eq!(
+        a.run(Operation::Compact { dry_run: false }).unwrap(),
+        "Compacted 2 batches into 1"
+    );
+    let after = published_files(&a.dir);
+    assert_eq!(after.len() + 1, before.len());
+    live.refresh().unwrap();
+    assert_eq!(commands(live.history()), expected);
+    assert_eq!(
+        a.run(Operation::Compact { dry_run: false }).unwrap(),
+        "Nothing to compact"
+    );
+    assert_eq!(published_files(&a.dir), after);
+    c.run(Operation::Restore(kit, a.dir.clone())).unwrap();
+    assert_eq!(c.count(false), 2);
+    assert!(a.run(Operation::Sync).unwrap().starts_with("Published 1 "));
+    assert_eq!(b.count(true), 6);
+}
+
+#[test]
+fn compact_fails_closed_and_handles_out_of_order_delivery() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut a = Host::new(tmp.path(), "a");
+    let b = Host::new(tmp.path(), "b");
+    a.run(Operation::CreateGroup).unwrap();
+    b.run(Operation::Join(a.pin())).unwrap();
+    a.run(Operation::Approve(b.pin())).unwrap();
+    b.run(Operation::Sync).unwrap();
+    for cmd in ["echo one", "echo two", "echo three"] {
+        a.record(cmd);
+        a.run(Operation::Sync).unwrap();
+    }
+    let before = published_files(&a.dir);
+    let is_batch = |p: &Path| p.extension().is_some_and(|ext| ext == "batch");
+    let (path, bytes) = before.iter().find(|(p, _)| is_batch(p)).unwrap();
+    fs::write(path, b"corrupt").unwrap();
+    let corrupt = published_files(&a.dir);
+    assert!(a.run(Operation::Compact { dry_run: false }).is_err());
+    assert_eq!(published_files(&a.dir), corrupt);
+    fs::remove_file(path).unwrap();
+    assert!(a.run(Operation::Compact { dry_run: false }).is_err());
+    fs::write(path, bytes).unwrap();
+    assert_eq!(b.count(true), 3);
+    a.run(Operation::Compact { dry_run: false }).unwrap();
+    let after = published_files(&a.dir);
+    let (new, data) = after.iter().find(|(p, _)| is_batch(p)).unwrap();
+    // The checkpoint arrives before the replacement, with old files still present.
+    for (p, d) in &before {
+        if is_batch(p) {
+            fs::write(p, d).unwrap();
+        }
+    }
+    fs::remove_file(new).unwrap();
+    assert!(
+        b.store
+            .include_shared(&b.id, &b.key, &b.dir, &mut History::default())
+            .is_err()
+    );
+    fs::write(new, data).unwrap();
+    assert_eq!(b.count(true), 3);
+    let id = a
+        .store
+        .history(&a.id, &a.key)
+        .unwrap()
+        .events()
+        .next()
+        .unwrap()
+        .id
+        .to_owned();
+    a.run(Operation::Purge(id, false)).unwrap();
+    a.id = a.store.identity().unwrap();
+    assert_eq!(b.count(true), 2);
 }
