@@ -157,3 +157,58 @@ fn timeline() {
     }
     std::io::Write::write_all(&mut std::io::stdout(), output.as_bytes()).unwrap();
 }
+
+#[test]
+fn indexed_prefix_matches_fallback_and_checks_sources() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    let cache = tmp.path().join("cache");
+    let store = Store::new(state.clone()).unwrap();
+    let (id, key) = store.reserve().unwrap();
+    store.finish(&id, Some(&key)).unwrap();
+    let events = (0..150)
+        .map(|i| {
+            let mut e = row(id.writer(), i);
+            e.command = match i {
+                0 => "écho".into(),
+                1 => "écho denied".into(),
+                2 => "écho\nmultiline".into(),
+                3..=5 => format!("écho {i}"),
+                _ => format!("other {i}"),
+            };
+            e.exit = i32::from(i == 1);
+            e
+        })
+        .collect();
+    store.import(&id, &key, events, false).unwrap();
+    let lookup = || {
+        let mut hits = Vec::new();
+        assert!(
+            store
+                .visit_prefix(&id, &key, &cache, "écho", |_, stamp| hits.push(stamp))
+                .unwrap()
+        );
+        hits.sort_unstable();
+        hits
+    };
+    assert_eq!(lookup(), [3, 4, 5]);
+    let path = cache
+        .join("timeline-v1")
+        .join(id.writer())
+        .join("imports.prefix");
+    assert!(
+        !fs::read(&path)
+            .unwrap()
+            .windows(5)
+            .any(|b| b == "écho".as_bytes())
+    );
+    assert_eq!(lookup(), [3, 4, 5]);
+    fs::write(&path, b"damaged").unwrap();
+    assert_eq!(lookup(), [3, 4, 5]);
+    fs::write(state.join("imports-v1"), b"broken").unwrap();
+    assert!(
+        store
+            .visit_prefix(&id, &key, &cache, "écho", |_, _| panic!())
+            .is_err()
+    );
+}

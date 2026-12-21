@@ -328,6 +328,13 @@ impl Store {
         self.save(&next)?;
         Ok(next)
     }
+    fn import_stamp(&self) -> Result<Option<std::time::SystemTime>> {
+        Ok(match fs::metadata(self.0.join("imports-v1")) {
+            Ok(m) => Some(m.modified()?),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        })
+    }
     fn commit(&self, key: &Key, end: u64) -> Result<()> {
         self.replace("head", &seal(key, b"head-v1", &end.to_le_bytes())?)
     }
@@ -499,11 +506,7 @@ impl<'a> LiveHistory<'a> {
         if self.revision.end > end {
             return Err(Error::Changed);
         }
-        let imported = match fs::metadata(self.store.0.join("imports-v1")) {
-            Ok(m) => Some(m.modified()?),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.into()),
-        };
+        let imported = self.store.import_stamp()?;
         Ok(Revision {
             end,
             stamp,

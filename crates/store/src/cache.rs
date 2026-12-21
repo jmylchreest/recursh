@@ -16,6 +16,63 @@ fn load(cache: &Store, name: &str, key: &Key, aad: &[u8]) -> Option<Zeroizing<Ve
     file.take(MAX_BYTES).read_to_end(&mut buf).ok()?;
     open(key, aad, &buf).ok()
 }
+mod prefix;
+
+// Each page authenticates its source, ordinal and whether a successor is required.
+// Publish page zero last so a partially written set is always a cache miss.
+const PAGE: usize = 4 * 1024 * 1024;
+struct Pages<'a> {
+    cache: &'a Store,
+    key: &'a Key,
+    name: &'a str,
+    source: &'a [u8],
+}
+impl Pages<'_> {
+    fn path(&self, i: usize) -> String {
+        if i == 0 {
+            self.name.to_owned()
+        } else {
+            format!("{}.{i}", self.name)
+        }
+    }
+    fn domain(&self, i: usize) -> Vec<u8> {
+        [b"pages-v1".as_slice(), self.source, &i.to_le_bytes()].concat()
+    }
+    fn read(&self) -> Option<Zeroizing<Vec<u8>>> {
+        let mut bytes = Zeroizing::new(Vec::new());
+        for i in 0..64 {
+            let page = load(self.cache, &self.path(i), self.key, &self.domain(i))?;
+            let (&more, data) = page.split_first()?;
+            match more {
+                0 if data.len() <= PAGE => {
+                    bytes.extend_from_slice(data);
+                    return Some(bytes);
+                }
+                1 if data.len() == PAGE => bytes.extend_from_slice(data),
+                _ => return None,
+            }
+        }
+        None
+    }
+    fn write(&self, bytes: &[u8]) -> Result<()> {
+        let count = bytes.len().div_ceil(PAGE);
+        if count > 64 {
+            return Ok(());
+        }
+        for (i, chunk) in bytes.chunks(PAGE).enumerate().rev() {
+            let name = self.path(i);
+            let aad = self.domain(i);
+            let mut data = Zeroizing::new(vec![u8::from(i + 1 < count)]);
+            data.extend_from_slice(chunk);
+            if load(self.cache, &name, self.key, &aad).as_deref() == Some(&*data) {
+                continue;
+            }
+            self.cache.replace(&name, &seal(self.key, &aad, &data)?)?;
+        }
+        Ok(())
+    }
+}
+
 impl Store {
     pub(super) fn cached_imports(&self, id: &Identity, key: &Key, root: &Path) -> Result<History> {
         let source = self.import_bytes()?;
@@ -29,8 +86,13 @@ impl Store {
             .chain_update(id.writer())
             .chain_update(&source)
             .finalize();
-        let name = "imports.block";
-        if let Some(data) = cache.as_ref().and_then(|c| load(c, name, key, &aad))
+        let pages = cache.as_ref().map(|cache| Pages {
+            cache,
+            key,
+            name: "imports.block",
+            source: &aad,
+        });
+        if let Some(data) = pages.as_ref().and_then(Pages::read)
             && let Some(reopened) = History::reopen_imports(id.writer(), &data)
         {
             return Ok(reopened);
@@ -40,16 +102,13 @@ impl Store {
             .flatten()
             .collect();
         drop(source);
-        if let Some(cache) = cache
+        if let Some(pages) = pages
             && events.len() >= 128
             && events.iter().all(|e| e.writer == id.writer())
         {
             let (packed, bytes) = History::pack_imports(&events)?;
-            if bytes.len() as u64 + 28 <= MAX_BYTES
-                && let Ok(sealed) = seal(key, &aad, &bytes)
-            {
-                let _ = cache.replace(name, &sealed);
-            }
+            let _ = pages.write(&bytes);
+            let _ = prefix::save(pages.cache, key, "imports.prefix", &aad, &events);
             return Ok(packed);
         }
         for event in events {
@@ -69,6 +128,42 @@ impl Store {
         // Keep the original path so each v4 write replaces its predecessor.
         // The authenticated domain below, not the directory, selects the format.
         let cache = Self::new(root.join("timeline-v1").join(id.writer())).ok();
+        self.journal_blocks(id, key, end, |start, aad, decode| {
+            let name = format!("{start}.block");
+            if let Some(data) = cache.as_ref().and_then(|c| load(c, &name, key, aad))
+                && history.reopen(id.writer(), &data)?
+            {
+                return Ok(());
+            }
+            let events = decode()?;
+            if let Some(cache) = &cache
+                && events.len() >= 128
+            {
+                let _ = prefix::save(cache, key, &format!("{start}.prefix"), aad, &events);
+                if let Some(data) = history.block(&events)?
+                    && data.len() as u64 + 28 <= MAX_BYTES
+                    && let Ok(sealed) = seal(key, aad, &data)
+                {
+                    let _ = cache.replace(&name, &sealed);
+                }
+            } else {
+                for e in events {
+                    history.insert(e)?;
+                }
+            }
+            Ok(())
+        })
+    }
+    fn journal_blocks(
+        &self,
+        id: &Identity,
+        key: &Key,
+        end: u64,
+        mut visit: impl FnMut(u64, &[u8], &dyn Fn() -> Result<Vec<Event>>) -> Result<()>,
+    ) -> Result<()> {
+        if end == 0 {
+            return Ok(());
+        }
         let mut source = BufReader::new(self.local_file("journal", false)?);
         let mut pos = 0;
         let mut ciphertext = Vec::new();
@@ -95,40 +190,23 @@ impl Store {
                 frames.push((pos, from..from + len));
                 pos += 4 + len as u64;
             }
-            let name = format!("{start}.block");
             hash.update(&ciphertext);
             let aad = hash.finalize();
-            if let Some(data) = cache.as_ref().and_then(|c| load(c, &name, key, &aad))
-                && history.reopen(id.writer(), &data)?
-            {
-                continue;
-            }
-            let mut events = Vec::with_capacity(frames.len());
-            for (offset, frame) in &frames {
-                let raw = open(key, &offset.to_le_bytes(), &ciphertext[frame.clone()])?;
-                if raw.first() == Some(&0) {
-                    continue;
+            visit(start, &aad, &|| {
+                let mut events = Vec::with_capacity(frames.len());
+                for (offset, frame) in &frames {
+                    let raw = open(key, &offset.to_le_bytes(), &ciphertext[frame.clone()])?;
+                    if raw.first() == Some(&0) {
+                        continue;
+                    }
+                    let event: Event = serde_json::from_slice(&raw).map_err(|_| Error::Invalid)?;
+                    if event.writer != id.writer() {
+                        return Err(Error::Invalid);
+                    }
+                    events.push(event);
                 }
-                let event: Event = serde_json::from_slice(&raw).map_err(|_| Error::Invalid)?;
-                if event.writer != id.writer() {
-                    return Err(Error::Invalid);
-                }
-                events.push(event);
-            }
-            if let Some(cache) = &cache
-                && events.len() >= 128
-            {
-                if let Some(data) = history.block(&events)?
-                    && data.len() as u64 + 28 <= MAX_BYTES
-                    && let Ok(sealed) = seal(key, &aad, &data)
-                {
-                    let _ = cache.replace(&name, &sealed);
-                }
-            } else {
-                for e in events {
-                    history.insert(e)?;
-                }
-            }
+                Ok(events)
+            })?;
         }
         Ok(())
     }
@@ -142,6 +220,31 @@ mod tests {
         io::{BufWriter, Write},
         time::Instant,
     };
+
+    #[test]
+    fn cache_pages_require_a_complete_ordered_set() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let cache = Store::new(tmp.path().join("pages"))?;
+        let key = crate::Key::default();
+        let pages = super::Pages {
+            cache: &cache,
+            key: &key,
+            name: "example",
+            source: b"source",
+        };
+        let data = vec![42; super::PAGE + 100];
+        pages.write(&data)?;
+        assert_eq!(pages.read().ok_or(crate::Error::Invalid)?.len(), data.len());
+        let first = std::fs::read(cache.0.join("example"))?;
+        std::fs::write(cache.0.join("example.1"), &first)?;
+        assert!(pages.read().is_none());
+        pages.write(&data)?;
+        assert_eq!(std::fs::read(cache.0.join("example"))?, first);
+        assert_eq!(*pages.read().ok_or(crate::Error::Invalid)?, data);
+        std::fs::remove_file(cache.0.join("example.1"))?;
+        assert!(pages.read().is_none());
+        Ok(())
+    }
 
     fn populate(store: &Store, id: &crate::Identity, key: &crate::Key, count: i64) -> Result<()> {
         let mut file = BufWriter::new(store.local_file("journal", true)?);
