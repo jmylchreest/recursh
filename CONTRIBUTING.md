@@ -9,7 +9,7 @@ cargo test -p recursh-core --locked
 ./dev check            # Formatting, Clippy and all workspace tests
 ```
 
-Run `./dev picker` to mirror one query and cursor across inline, compact and expanded prompts. A true-colour terminal with at least 26 rows shows all four Aurora effects with padding and spacing. Fine keeps its padding down to 16 rows. `Fine RGB` indicates a pixel image and `Fine 2x2` indicates quadrant glyphs. Use `./dev picker --single` for the full expanded picker with your settings. Try `git sta`, press Ctrl-F to change matching mode or Tab to switch layouts. Escape closes the preview. It uses a temporary history store. Pressing Enter in F2 saves your real picker settings. Selecting a command closes the preview without running it. Use `NO_COLOR=1 ./dev picker` to try plain text.
+Run `./dev picker` to mirror one query and cursor across inline, compact and expanded prompts. A true-colour terminal with at least 26 rows shows all four Aurora effects with padding and spacing. Fine keeps its padding down to 16 rows. `Fine RGB` indicates a pixel image and `Fine 2x2` indicates quadrant glyphs. Use `./dev picker --single` for the full expanded picker with your settings. Try `git sta`, press Ctrl-F to change matching mode or F3 to switch layouts. Escape closes the preview. It uses a temporary history store. Pressing Enter in F2 saves your real picker settings. Selecting a command closes the preview without running it. Use `NO_COLOR=1 ./dev picker` to try plain text.
 
 For a quick edit cycle, run `cargo check --locked` or `cargo run --locked -- --help`. The CLI lives in `crates/cli`, event validation and search in `crates/core`, and storage and sharing in `crates/store`. Shell hooks live in `integrations`.
 
