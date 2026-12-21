@@ -12,6 +12,7 @@ pkgbase = recursh-bin
 	optdepends = org.freedesktop.secrets: automatic key storage
 	provides = recursh=0.0.1
 	conflicts = recursh
+	conflicts = recursh-git
 	options = !strip
 	options = !debug
 	source = recursh-0.0.1-x86_64.tar.xz::https://github.com/jmylchreest/recursh/releases/download/v0.0.1/recursh-cli-x86_64-unknown-linux-gnu.tar.xz

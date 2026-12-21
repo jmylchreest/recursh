@@ -11,4 +11,4 @@
 - Optional device pairing, encrypted directory sync, offline recovery and purge.
 - Yearly recaps with a synthetic demo, text summaries, offline HTML and NDJSON export.
 - Developer commands for local checks, isolated shell tests and Husky hooks with optional Aide decision sharing.
-- Linux and macOS release workflows and Arch Linux packaging recipes.
+- Linux and macOS releases, a rolling `recursh-git` package and automated `recursh-bin` publication to the AUR.

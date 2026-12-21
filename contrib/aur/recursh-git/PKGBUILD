@@ -1,6 +1,6 @@
 # Maintainer: John Mylchreest <jmylchreest@gmail.com>
-pkgname=recursh
-pkgver=0.0.1.r0
+pkgname=recursh-git
+pkgver=0.0.1
 pkgrel=1
 pkgdesc='Local encrypted shell history with Indicis search (Git main)'
 arch=('x86_64' 'aarch64')
@@ -9,8 +9,9 @@ license=('MIT')
 depends=('glibc' 'libgcc')
 optdepends=('zsh: interactive history integration' 'keyutils: passphrase session cache' 'org.freedesktop.secrets: automatic key storage')
 makedepends=('cargo' 'git')
-conflicts=('recursh-bin')
-source=("$pkgname::git+$url.git#branch=main")
+provides=("recursh=$pkgver")
+conflicts=('recursh' 'recursh-bin')
+source=("recursh::git+$url.git#branch=main")
 sha256sums=('SKIP')
 
 pkgver() {
