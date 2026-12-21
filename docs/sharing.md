@@ -106,4 +106,6 @@ On a fresh unlocked installation, restore once.
 recursh restore /media/backup/history-001.recursh --recovery-key /media/offline/recursh.key
 ```
 
+A restore checks signed deletions available at restore time. If markers arrive later, run `recursh recovery reconcile --recovery-key /media/offline/recursh.key` with the original trusted kit. Optionally pass a copy of the exchange directory as an argument. This removes matching records from the local restored copy after checking the signatures. It leaves the backup unchanged. Reopen any active pickers after reconciliation.
+
 If only the exchange survives, pass a copy of its directory instead of the snapshot. Recovery can read that writer's available batches published after recovery was enabled. It cannot confirm completeness. Choose the best source before restoring. Restored records are read-only and stay local. Pair the new installation separately.

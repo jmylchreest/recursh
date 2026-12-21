@@ -56,6 +56,13 @@ impl From<Devices> for Operation {
 pub enum Recovery {
     /// Generate an offline recovery key in a new private file.
     Create { key_file: Option<PathBuf> },
+    /// Apply signed deletions that arrived after a restore.
+    Reconcile {
+        #[arg(long)]
+        recovery_key: Option<PathBuf>,
+        /// An additional exchange directory containing signed deletion markers.
+        directory: Option<PathBuf>,
+    },
     /// Test a recovery key against this installation or a backup.
     Verify {
         #[arg(long)]
@@ -79,6 +86,10 @@ impl Recovery {
     pub fn operation(self) -> Result<Operation> {
         Ok(match self {
             Self::Create { key_file } => Operation::Create(path(key_file, "New offline key file")?),
+            Self::Reconcile {
+                recovery_key,
+                directory,
+            } => Operation::Reconcile(path(recovery_key, "Recovery key file")?, directory),
             Self::Verify {
                 archive: source,
                 recovery_key: key,
