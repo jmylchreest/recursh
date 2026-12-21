@@ -594,8 +594,13 @@ impl Screen {
             let (text, at) = self
                 .recalled(hit)
                 .map_or((query, self.editor.at), |cmd| (cmd, cmd.len()));
+            let template = self
+                .ui
+                .prompt
+                .as_deref()
+                .or_else(|| (!self.expanded && self.style == Style::Inline).then_some(""));
             prompt_at(
-                &self.ui,
+                template,
                 hit.map_or("", |e| e.hostname()),
                 label,
                 text,
@@ -607,29 +612,53 @@ impl Screen {
 
     fn inline_hint(
         &self,
-        hit: Option<&recursh_core::EventRef<'_>>,
+        rows: &[recursh_core::EventRef<'_>],
+        selected: usize,
+        view: &View,
         query: &str,
-        end: u16,
-        w: u16,
-    ) -> (u16, String, u16) {
-        if self.styled
+        room: u16,
+    ) -> (String, u16) {
+        let hit = rows.get(selected);
+        let (text, cells) = if self.recalled(hit).is_some()
+            || hit.is_some_and(|e| e.command == query)
+        {
+            (String::new(), 0)
+        } else if self.styled
             && !query.is_empty()
             && self.editor.at == query.len()
             && let Some(rest) = hit.and_then(|e| e.command.strip_prefix(query))
         {
-            let suffix = clip(rest, w.saturating_sub(end));
-            let cells = u16::try_from(suffix.width()).unwrap_or(w);
-            return (end, dim(suffix, true), cells);
+            let suffix = clip(rest, room);
+            let cells = u16::try_from(suffix.width()).unwrap_or(room);
+            (dim(suffix, true), cells)
+        } else {
+            let (result, width) = result(hit, room.saturating_sub(2), self.styled, &self.matcher);
+            (format!("  {result}"), width.saturating_add(2))
+        };
+        let Some(event) = hit else {
+            return (text, cells);
+        };
+        let context = self.ui.context;
+        if context == ContextLabel::None {
+            return (text, cells);
         }
-        let start = end.saturating_add(2);
-        let (text, cells) = result(
-            hit,
-            w.saturating_sub(start),
-            &self.ui,
-            self.styled,
-            &self.matcher,
-        );
-        (start, text, cells)
+        let auto = context == ContextLabel::Auto;
+        let host = event.hostname();
+        let mut fields = Vec::new();
+        if auto && event.exit > 0 {
+            fields.push("!".to_owned());
+        }
+        if (!auto || (view.scope.shared && view.host.len() != 1)) && !matches!(host, "" | "unknown")
+        {
+            fields.push(format!("@{}", clip(host, 13)));
+        }
+        if context != ContextLabel::Host {
+            fields.push(console::age_as(event.start_us, self.ui.age));
+        }
+        if auto && self.query_state == QueryState::Browsing {
+            fields.push(format!("{}/{}", selected + 1, rows.len()));
+        }
+        append_status(text, cells, room, &fields, self.styled)
     }
 
     fn render(
@@ -674,7 +703,6 @@ impl Screen {
         let mut inline = String::new();
         let mut cells = 0;
         let idle = self.idle(query);
-        let mut inline_start = input_end;
         if self.expanded {
             let mut context = if height > 0 { label } else { String::new() };
             if all {
@@ -701,8 +729,8 @@ impl Screen {
             self.preview(&mut frame, &lines)?;
         } else {
             self.clear_preview()?;
-            if !confirm && self.recalled(hit).is_none() && hit.is_none_or(|e| e.command != query) {
-                (inline_start, inline, cells) = self.inline_hint(hit, query, input_end, w);
+            if !confirm && input_end.saturating_add(2) < w {
+                (inline, cells) = self.inline_hint(rows, selected, view, query, w - input_end);
             }
         }
         queue!(frame, MoveToColumn(0), Clear(ClearType::CurrentLine))?;
@@ -714,18 +742,46 @@ impl Screen {
             );
             glow.reset(&input, w, row, !idle && rows.is_empty(), shared);
             if !inline.is_empty() {
-                glow.inline(inline_start, &inline, cells);
+                glow.inline(input_end, &inline, cells);
             }
             glow.paint(&mut frame, Instant::now())?;
         } else {
             frame.extend_from_slice(input.as_bytes());
         }
         if self.glow.is_none() && !inline.is_empty() {
-            queue!(frame, MoveToColumn(inline_start))?;
+            queue!(frame, MoveToColumn(input_end))?;
             frame.extend_from_slice(inline.as_bytes());
         }
         Ok(frame)
     }
+}
+
+fn append_status(
+    mut text: String,
+    cells: u16,
+    room: u16,
+    fields: &[String],
+    styled: bool,
+) -> (String, u16) {
+    // Keep the last cell free to avoid wrapping and four cells clear of the suggestion.
+    let available = room.saturating_sub(1);
+    let mut status = String::new();
+    for field in fields {
+        let separator = if status.is_empty() { "" } else { "  " };
+        if usize::from(cells) + 4 + status.width() + separator.len() + field.width()
+            > usize::from(available)
+        {
+            break;
+        }
+        status.push_str(separator);
+        status.push_str(field);
+    }
+    if status.is_empty() {
+        return (text, cells);
+    }
+    text.push_str(&" ".repeat(usize::from(available - cells) - status.width()));
+    text.push_str(&dim(status, styled));
+    (text, available)
 }
 
 fn footer(left: &str, path: &str, w: u16) -> String {
@@ -757,7 +813,6 @@ fn dim(text: String, styled: bool) -> String {
 fn result(
     hit: Option<&recursh_core::EventRef<'_>>,
     w: u16,
-    ui: &Ui,
     styled: bool,
     matcher: &Matcher,
 ) -> (String, u16) {
@@ -772,28 +827,20 @@ fn result(
     if styled {
         text = matcher.highlight(text);
     }
-    let label = match ui.context {
-        ContextLabel::None => return (text, cells),
-        ContextLabel::Host => clip(e.hostname(), 13),
-        ContextLabel::HostAge => format!(
-            "{}  {}",
-            clip(e.hostname(), 13),
-            console::age_as(e.start_us, ui.age)
-        ),
-    };
-    let spaces = usize::from(w).saturating_sub(1 + width + label.width());
-    if spaces >= 2 {
-        text.push_str(&" ".repeat(spaces));
-        text.push_str(&dim(label, styled));
-        return (text, w.saturating_sub(1));
-    }
     (text, cells)
 }
 
-fn prompt_at(ui: &Ui, host: &str, scope: &str, query: &str, at: usize, w: u16) -> (String, usize) {
+fn prompt_at(
+    template: Option<&str>,
+    host: &str,
+    scope: &str,
+    query: &str,
+    at: usize,
+    w: u16,
+) -> (String, usize) {
     let suffix = clip(&query[at..], w / 3 + 1);
     let room = w.saturating_sub(u16::try_from(suffix.width()).unwrap_or(w));
-    let mut input = prompt(ui, host, scope, &query[..at], room);
+    let mut input = prompt(template, host, scope, &query[..at], room);
     let col = input.width();
     input.push_str(&clip(
         &query[at..],
@@ -806,13 +853,13 @@ fn prompt_at(ui: &Ui, host: &str, scope: &str, query: &str, at: usize, w: u16) -
     clippy::literal_string_with_formatting_args,
     reason = "placeholders belong to the user prompt template"
 )]
-fn prompt(ui: &Ui, host: &str, scope: &str, query: &str, w: u16) -> String {
+fn prompt(template: Option<&str>, host: &str, scope: &str, query: &str, w: u16) -> String {
     let host = if matches!(host, "" | "unknown") {
         "recursh"
     } else {
         host
     };
-    let template = ui.prompt.as_deref().unwrap_or_else(|| {
+    let template = template.unwrap_or_else(|| {
         if scope.starts_with('@') {
             "{scope}: "
         } else {
@@ -878,7 +925,13 @@ fn wait(screen: &mut Screen, live: &LiveHistory<'_>, deadline: &mut Instant) -> 
             if (screen.columns == table::Columns::Configured
                 && fields.contains(&crate::config::Column::Age)
                 && screen.ui.age != crate::config::Age::Iso)
-                || (!screen.expanded && screen.ui.context == ContextLabel::HostAge)
+                || (!screen.expanded
+                    && screen.style == Style::Inline
+                    && screen.ui.age != crate::config::Age::Iso
+                    && matches!(
+                        screen.ui.context,
+                        ContextLabel::Auto | ContextLabel::HostAge
+                    ))
             {
                 return Ok(Input::Clock);
             }
@@ -1152,16 +1205,25 @@ mod tests {
         assert_eq!(input, "a");
     }
     #[test]
+    fn inline_status_drops_fields_before_crowding_the_completion() {
+        let fields = ["@界".to_owned(), "5m".to_owned()];
+        let show = |room| append_status("go".into(), 2, room, &fields, false);
+        assert_eq!(show(14), ("go    @界  5m".into(), 13));
+        assert_eq!(show(10), ("go    @界".into(), 9));
+        assert_eq!(show(9), ("go".into(), 2));
+        assert_eq!(prompt(Some(""), "atlas", "local", "git", 80), "[local] git");
+    }
+
+    #[test]
     fn prompt_limits_host_and_keeps_query_end() {
-        let ui = Ui::default();
-        assert_eq!(prompt(&ui, "", "local", "hi", 80), "[local] (recursh): hi");
+        assert_eq!(prompt(None, "", "local", "hi", 80), "[local] (recursh): hi");
         assert_eq!(
-            prompt(&ui, "abcdefghijklmnop", "local", "hi", 80),
+            prompt(None, "abcdefghijklmnop", "local", "hi", 80),
             "[local] (abcdefghijkl): hi"
         );
-        let narrow = prompt(&ui, "host", "local", "abcdefgh界", 10);
+        let narrow = prompt(None, "host", "local", "abcdefgh界", 10);
         assert!(narrow.ends_with("gh界"));
         assert!(narrow.width() < 10);
-        assert!(!prompt(&ui, "a\x1b[2J", "local", "test", 80).contains('\x1b'));
+        assert!(!prompt(None, "a\x1b[2J", "local", "test", 80).contains('\x1b'));
     }
 }
