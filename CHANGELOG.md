@@ -2,16 +2,30 @@
 
 ## [Unreleased]
 
-### Changed
-
-- Rebuild old search cache blocks in place using a compact binary format. Search reads execution details as needed.
-- Search independent history blocks together with Indicis 0.0.2 to speed up queries across devices.
+## [0.0.2] - 2026-12-21
 
 ### Added
 
-- Terminal-width tables for status, search, history and stats. Long hostnames and paths stay visible.
+- Press Right Arrow to edit a match at the shell prompt.
+- Choose a compact, inline or expanded history prompt. Configure the host label, result position and optional Aurora effects.
+- Status, search, history and stats adapt to the terminal width.
+
+### Changed
+
+- Press Ctrl-R again for older matches, Ctrl-S for newer matches and Ctrl-O to switch scope.
+- Held arrows reuse search results and redraw changed lines.
+- Search independent history blocks together with Indicis 0.0.3. The first search rebuilds old cache blocks in place. Journal and backup formats are unchanged.
+- Read execution details as needed from a compact binary cache to reduce memory use.
+
+### Fixed
+
+- Prevent Fish from skipping commands when timestamp calculations produce fractional microseconds.
+
+## [0.0.1] - 2026-12-21
+
+### Added
+
 - Encrypted shell history with live Ctrl-R search for Zsh, Bash and Fish. PowerShell support is experimental.
-- Configurable history prompt with inline, compact and expanded layouts. Ctrl-R finds older matches, Ctrl-S finds newer ones and Ctrl-O switches scope. Held arrows reuse search results.
 - Search by command fragments, project, host, directory, session, time, duration and exit status.
 - Local imports from Atuin, Bash, Fish and Zsh.
 - Automatic unlock with Secret Service or Keychain and a passphrase option for headless Linux.

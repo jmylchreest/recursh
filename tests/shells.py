@@ -40,6 +40,9 @@ for shell, argv, setup in [
         else:
             command(None)
             command("echo before")
+        if shell == "fish":
+            # This epoch can yield fractional microseconds in Fish math.
+            command("function date; echo 1797810700; end")
         command(setup)
         # Fish can repaint the prompt without executing a command. Wait for a
         # marker that only the running shell can produce, never the PTY echo.
@@ -54,6 +57,10 @@ for shell, argv, setup in [
         history = {r["command"]: r for r in map(json.loads, rows.splitlines())}
         assert "echo synthetic-shell" in history, history
         assert history["echo synthetic-shell"]["shell"] == shell
+        if shell == "fish":
+            captured = history["echo synthetic-shell"]
+            assert captured["start_us"] + captured["duration_us"] == 1797810700000000
+            assert captured["duration_us"] % 1000 == 0
         assert history["false"]["exit"] == 1, history
         assert "echo password=synthetic" not in history
         print(shell, "capture passed")

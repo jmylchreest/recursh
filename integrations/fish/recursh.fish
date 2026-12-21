@@ -16,8 +16,11 @@ function _recursh_post --on-event fish_postexec
     set -l rc $status
     set -q _recursh_pwd; or return
     set -q RECURSH_PRIVATE; and return
-    set -l ended (date +%s)000000
-    set -l started (math "$ended - $CMD_DURATION * 1000")
+    # Fish math can emit fractional digits for a 16-digit epoch. Keep the
+    # arithmetic in milliseconds and append the microsecond zeros as text.
+    set -l seconds (date +%s)
+    set -l ended "$seconds"000000
+    set -l started (math -s0 "round($seconds * 1000 - $CMD_DURATION)")000
     builtin printf '%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s' \
         "$argv[1]" "$_recursh_pwd" "$_recursh_real" "$hostname" "$RECURSH_SESSION" \
         "$version" (status fish-path) "$started" "$ended" "$rc" |

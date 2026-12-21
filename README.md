@@ -56,7 +56,7 @@ echo hello-recursh
 | Up / Down | Move in the direction of the arrow |
 | Ctrl-O | Switch between local and shared history |
 | Ctrl-D | Show or hide repeated commands |
-| Enter | Insert the selection for editing |
+| Right Arrow / Enter | Insert the selection for editing |
 | Ctrl-G / Esc | Cancel and restore the original line |
 
 The prompt shows the selected command’s host. [Picker settings](docs/local.md#settings) let you change the prompt, put results below it or fit everything on one line.
