@@ -626,6 +626,10 @@ def exercise(root):
         send("\r")
         expect("echo synthetic-needle")
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
+        # The settings preview can also contain the command. Wait for a
+        # result row wider than the old viewport before sending Ctrl-G.
+        expect("echo synthetic-needle" + " " * 34)
+        expect("[global smart]")
         send("\x07")
         expect("READY> needle")
         send("\x15\r")
