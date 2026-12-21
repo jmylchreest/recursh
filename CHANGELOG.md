@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Show the active scope in the picker. Press Ctrl-O to choose global, local or a recorded hostname without editing your query.
+
 ## [0.0.2] - 2026-12-21
 
 ### Added

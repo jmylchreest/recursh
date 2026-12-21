@@ -46,7 +46,7 @@ Run `echo hello-recursh`, press **Ctrl-R** and type `hello`.
 
 ```text
 echo hello-recursh
-(laptop): hello
+[global] (laptop): hello
 ```
 
 | Key | Action |
@@ -54,12 +54,12 @@ echo hello-recursh
 | Tab | Switch between one match and the full list |
 | Ctrl-R / Ctrl-S | Find an older or newer match |
 | Up / Down | Move in the direction of the arrow |
-| Ctrl-O | Switch between local and shared history |
+| Ctrl-O | Choose global, local or a hostname |
 | Ctrl-D | Show or hide repeated commands |
 | Right Arrow / Enter | Insert the selection for editing |
 | Ctrl-G / Esc | Cancel and restore the original line |
 
-The prompt shows the selected command’s host. [Picker settings](docs/local.md#settings) let you change the prompt, put results below it or fit everything on one line.
+The prompt shows the active scope and the selected command’s host. Press Ctrl-O, type part of a hostname and press Enter to filter without losing your query. [Picker settings](docs/local.md#settings) let you change the prompt, put results below it or fit everything on one line.
 
 ## Search from the command line
 

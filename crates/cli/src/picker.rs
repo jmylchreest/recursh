@@ -1,4 +1,5 @@
 mod glow;
+mod scope;
 use crate::config::{ContextLabel, Position, Style, Theme, Ui};
 use crate::{View, console};
 use anyhow::{Result, ensure};
@@ -225,13 +226,24 @@ impl Screen {
         rows: &[recursh_core::EventRef<'_>],
         query: &str,
         selected: usize,
-        shared: bool,
+        view: &View,
         all: bool,
         confirm: bool,
     ) -> Result<()> {
         let (w, h) = terminal::size()?;
         let h = h.max(1);
+        let shared = view.scope.shared;
         let scope = scope_label(shared, all);
+        let label = view.host.as_ref().map_or_else(
+            || {
+                if shared {
+                    "global".to_owned()
+                } else {
+                    "local".to_owned()
+                }
+            },
+            |host| format!("@{}", display(host)),
+        );
         let hit = rows.get(selected);
         let input = if confirm {
             clip(
@@ -239,7 +251,7 @@ impl Screen {
                 w,
             )
         } else {
-            prompt(&self.ui, hit.map_or("", |e| e.host), scope, query, w)
+            prompt(&self.ui, hit.map_or("", |e| e.host), &label, query, w)
         };
         self.cursor = u16::try_from(input.width())?;
         let mut frame = Vec::new();
@@ -326,12 +338,21 @@ fn prompt(ui: &Ui, host: &str, scope: &str, query: &str, w: u16) -> String {
     } else {
         host
     };
-    let prefix = ui
-        .prompt
-        .as_deref()
-        .unwrap_or("({host}): ")
-        .replace("{scope}", scope)
-        .replace("{host}", &clip(host, 13));
+    let template = ui.prompt.as_deref().unwrap_or_else(|| {
+        if scope.starts_with('@') {
+            "{scope}: "
+        } else {
+            "({host}): "
+        }
+    });
+    let prefix = template
+        .replace("{host}", &clip(host, 13))
+        .replace("{scope}", scope);
+    let prefix = if template.contains("{scope}") {
+        prefix
+    } else {
+        format!("[{scope}] {prefix}")
+    };
     let mut text = clip(&prefix, w.saturating_sub(1) / 2 + 1);
     let mut left = usize::from(w.saturating_sub(1)).saturating_sub(text.width());
     let query = display(query);
@@ -415,9 +436,23 @@ fn navigate(
     Ok(None)
 }
 
+fn anchor_index(
+    rows: &[recursh_core::EventRef<'_>],
+    (writer, id, command): (String, String, String),
+    all: bool,
+) -> Option<usize> {
+    rows.iter().position(|e| {
+        if all {
+            e.writer == writer && e.id == id
+        } else {
+            e.command == command
+        }
+    })
+}
+
 pub fn pick(
     live: &mut LiveHistory<'_>,
-    view: &View,
+    mut view: View,
     mut query: String,
     mut all: bool,
     widget: bool,
@@ -427,7 +462,7 @@ pub fn pick(
     let mut screen = Screen::open(widget)?;
     let mut selected = 0usize;
     let mut confirm = false;
-    let mut shared = view.scope.shared;
+    let fixed_host = view.host.clone();
     let mut deadline = Instant::now() + INTERVAL;
     let mut anchor: Option<(String, String, String)> = None;
     loop {
@@ -435,14 +470,8 @@ pub fn pick(
         let rows = view
             .results(live.history(), &query, all)
             .unwrap_or_default();
-        if let Some((writer, id, command)) = anchor.take() {
-            if let Some(index) = rows.iter().position(|e| {
-                if all {
-                    e.writer == writer && e.id == id
-                } else {
-                    e.command == command
-                }
-            }) {
+        if let Some(previous) = anchor.take() {
+            if let Some(index) = anchor_index(&rows, previous, all) {
                 selected = index;
             } else {
                 selected = 0;
@@ -451,7 +480,7 @@ pub fn pick(
         }
         selected = selected.min(rows.len().saturating_sub(1));
         let key = loop {
-            screen.draw(&rows, &query, selected, shared, all, confirm)?;
+            screen.draw(&rows, &query, selected, &view, all, confirm)?;
             match wait(&mut screen, live, &mut deadline)? {
                 Input::Refresh => break None,
                 Input::Resize => {}
@@ -486,11 +515,16 @@ pub fn pick(
                 selected = 0;
             }
             (KeyCode::Char('o'), true) => {
-                let dir = if shared { None } else { exchange()? };
-                shared = dir.is_some();
-                live.set_scope(dir)?;
-                screen.pulse(Pulse::Scope);
-                selected = 0;
+                if screen.change_scope(
+                    live,
+                    &mut view,
+                    fixed_host.as_deref(),
+                    &mut deadline,
+                    &exchange,
+                )? {
+                    screen.pulse(Pulse::Scope);
+                    selected = 0;
+                }
             }
             (KeyCode::Esc, _) | (KeyCode::Char('c' | 'g'), true) => return Ok(None),
             _ if k.code == KeyCode::Enter || edit => {
@@ -558,10 +592,10 @@ mod tests {
     #[test]
     fn prompt_limits_host_and_keeps_query_end() {
         let ui = Ui::default();
-        assert_eq!(prompt(&ui, "", "local", "hi", 80), "(recursh): hi");
+        assert_eq!(prompt(&ui, "", "local", "hi", 80), "[local] (recursh): hi");
         assert_eq!(
             prompt(&ui, "abcdefghijklmnop", "local", "hi", 80),
-            "(abcdefghijkl): hi"
+            "[local] (abcdefghijkl): hi"
         );
         let narrow = prompt(&ui, "host", "local", "abcdefgh界", 10);
         assert!(narrow.ends_with("gh界"));
