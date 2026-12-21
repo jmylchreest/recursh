@@ -20,6 +20,8 @@ For shipped features, see the [changelog](../CHANGELOG.md). Use synthetic histor
 
 ## Privacy, sync and recovery
 
+- [ ] Feature [host pairing and history sync](../docs/sharing.md) in the installation and usage guides and on the website. Walk through fingerprint verification, approval and finding a sample command on a second host.
+- [ ] Give worked examples for S3, Syncthing and rsync. Show how to transfer only the data directory in both directions. Explain what stays private on each host, how each host builds its own index and which metadata the transport can see.
 - [ ] Report publication ranges, checkpoint age, local receipt time, gaps and clock skew separately.
 - [ ] Test deletion markers against late arrivals and old snapshots. Exercise unauthorised deletion, interrupted rewrites and offline writers. Report outstanding revocations and recovery coverage.
 - [ ] Test Syncthing, two-pass rsync, outages and fresh-machine restore with three writers.

@@ -1,10 +1,11 @@
+mod ranges;
 use anyhow::{Context, Result, ensure};
 use clap::Args;
+use ranges::{Range, Since};
 use recursh_core::{EventRef, History};
 use std::{
     env,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Args, Default)]
@@ -21,8 +22,9 @@ pub struct Filters {
     session: bool,
     #[arg(long, conflicts_with = "success")]
     failed: bool,
-    #[arg(long)]
-    exit: Option<i32>,
+    /// Exit code, comparison or inclusive range.
+    #[arg(long, allow_hyphen_values = true)]
+    exit: Option<String>,
     /// Maximum age such as 30m or 7d.
     #[arg(long)]
     since: Option<String>,
@@ -34,7 +36,7 @@ pub struct Filters {
     pub device: Option<String>,
     /// Treat all query terms literally.
     #[arg(long)]
-    literal: bool,
+    pub(super) literal: bool,
     #[arg(skip)]
     pub writer: Option<String>,
     #[arg(skip)]
@@ -45,39 +47,23 @@ pub struct Filters {
 #[derive(Default)]
 pub struct Query {
     pub text: String,
-    host: Option<String>,
-    exit: Option<i32>,
-    since: Option<i64>,
-    duration: Option<(bool, u64)>,
+    host: Vec<String>,
+    exit: Option<Range<i32>>,
+    since: Option<Since>,
+    duration: Option<Range<u64>>,
     exclude: Vec<String>,
     cwd: Option<PathBuf>,
     project: Option<PathBuf>,
 }
-fn micros(value: &str) -> Result<u64> {
-    let pos = value
-        .find(|c: char| !c.is_ascii_digit())
-        .context("duration requires a unit")?;
-    let (n, unit) = value.split_at(pos);
-    let scale = match unit {
-        "us" => 1,
-        "ms" => 1000,
-        "s" => 1_000_000,
-        "m" => 60_000_000,
-        "h" => 3_600_000_000,
-        "d" => 86_400_000_000,
-        "w" => 604_800_000_000,
-        _ => anyhow::bail!("use us, ms, s, m, h, d or w"),
-    };
-    n.parse::<u64>()?
-        .checked_mul(scale)
-        .context("duration too large")
+impl Query {
+    pub fn moving(&self) -> bool {
+        self.since.as_ref().is_some_and(Since::moving)
+    }
 }
 impl Filters {
     pub fn parse(&self, text: &str) -> Result<Query> {
-        let mut q = Query {
-            exit: self.exit,
-            ..Query::default()
-        };
+        let mut q = Query::default();
+        let mut exit = self.exit.as_deref();
         if self.cwd {
             q.cwd = Some(env::current_dir()?);
         }
@@ -94,27 +80,22 @@ impl Filters {
             } else if let Some(value) = word.strip_prefix("duration:") {
                 duration = Some(value);
             } else if let Some(value) = word.strip_prefix("exit:") {
-                q.exit = Some(value.parse()?);
+                exit = Some(value);
             } else if let Some(value) = word.strip_prefix("cwd:") {
                 q.cwd = Some(value.into());
             } else if let Some(value) = word.strip_prefix("project:") {
                 q.project = Some(value.into());
             } else if let Some(value) = word.strip_prefix('@') {
-                q.host = Some(value.to_owned());
+                q.host.push(value.to_owned());
             } else if let Some(value) = word.strip_prefix('!').filter(|s| !s.is_empty()) {
                 q.exclude.push(value.to_owned());
             } else {
                 words.push(word);
             }
         }
-        if let Some(value) = since {
-            let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_micros())?;
-            q.since = Some(now.saturating_sub(i64::try_from(micros(value)?)?));
-        }
-        if let Some(value) = duration {
-            ensure!(value.starts_with(['<', '>']), "duration requires < or >");
-            q.duration = Some((value.starts_with('>'), micros(&value[1..])?));
-        }
+        q.since = since.map(Since::parse).transpose()?;
+        q.duration = duration.map(ranges::duration).transpose()?;
+        q.exit = exit.map(ranges::exit).transpose()?;
         q.text = words.join(" ");
         Ok(q)
     }
@@ -143,28 +124,75 @@ impl super::View {
                         .any(|p| p.file_name() == Some(root.as_os_str()))
                 }
             })
-            && q.host.as_ref().is_none_or(|h| e.host == h)
-            && q.exit.is_none_or(|exit| e.exit == exit)
-            && q.since.is_none_or(|since| e.start_us >= since)
-            && q.duration.is_none_or(|(greater, n)| {
-                if greater {
-                    e.duration_us > n
-                } else {
-                    e.duration_us < n
-                }
-            })
+            && (q.host.is_empty() || q.host.iter().any(|h| e.host == h))
+            && q.exit.as_ref().is_none_or(|range| range.contains(e.exit))
+            && q.since
+                .as_ref()
+                .is_none_or(|since| since.matches(e.start_us))
+            && q.duration
+                .as_ref()
+                .is_none_or(|range| range.contains(e.duration_us))
             && !q.exclude.iter().any(|term| e.command.contains(term))
     }
-    pub fn results<'a>(&self, h: &'a History, text: &str, all: bool) -> Result<Vec<EventRef<'a>>> {
-        let q = self.filters.parse(text)?;
+    pub fn results<'a>(
+        &self,
+        h: &'a History,
+        q: &Query,
+        matcher: &crate::matching::Matcher,
+        all: bool,
+    ) -> Result<Vec<EventRef<'a>>> {
+        if !matcher.indexed() && matcher.mode == crate::matching::Mode::Smart {
+            return Ok(h.recent("", self.limit as usize, !all, |e| {
+                matcher.penalty(e.command).is_some() && self.matches(e, q)
+            })?);
+        }
+        if !matcher.indexed() {
+            let limit = self.limit as usize;
+            let mut hits = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            let mut cutoff = None;
+            // Merge bounded batches so a better match can win even at the
+            // oldest end of history. Filter before collapsing executions.
+            for e in h.events() {
+                let Some(score) = matcher.penalty(e.command) else {
+                    continue;
+                };
+                let rank = (score, std::cmp::Reverse(e.start_us), e.writer, e.id);
+                if cutoff.is_some_and(|worst| rank >= worst) || !self.matches(&e, q) {
+                    continue;
+                }
+                hits.push((rank, e));
+                if hits.len() == 2 * limit.max(1024) {
+                    hits.sort_unstable_by_key(|row| row.0);
+                    if !all {
+                        seen.clear();
+                        hits.retain(|(_, e)| seen.insert(e.command));
+                    }
+                    hits.truncate(limit);
+                    // This bound is safe only after filtering and deduplication.
+                    if hits.len() == limit {
+                        cutoff = hits.last().map(|row| row.0);
+                    }
+                }
+            }
+            hits.sort_unstable_by_key(|row| row.0);
+            seen.clear();
+            return Ok(hits
+                .into_iter()
+                .map(|(_, e)| e)
+                .filter(|e| all || seen.insert(e.command))
+                .take(limit)
+                .collect());
+        }
         let f = &self.filters;
         let filtered = self.success
-            || self.host.is_some()
+            || self.local_host().is_some()
+            || !self.host.is_empty()
             || f.project
             || f.failed
             || f.writer.is_some()
             || f.session_id.is_some()
-            || q.host.is_some()
+            || !q.host.is_empty()
             || q.cwd.is_some()
             || q.project.is_some()
             || q.exit.is_some()
@@ -172,7 +200,7 @@ impl super::View {
             || q.duration.is_some()
             || !q.exclude.is_empty();
         if filtered {
-            Ok(h.recent(&q.text, self.limit as usize, !all, |e| self.matches(e, &q))?)
+            Ok(h.recent(&q.text, self.limit as usize, !all, |e| self.matches(e, q))?)
         } else {
             Ok(h.search(&q.text, self.limit as usize, !all)?)
         }

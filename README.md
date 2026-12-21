@@ -51,21 +51,34 @@ echo hello-recursh
 
 | Key | Action |
 | --- | --- |
-| Tab | Switch between one match and the full list |
-| Ctrl-R / Ctrl-S | Find an older or newer match |
+| Tab | Accept a filter suggestion or switch layouts |
+| ? | Inspect the selected command in the expanded list. Press c to copy it. Alt+? types a question mark |
+| Home / End or Ctrl-A / Ctrl-E | Move to the start or end of the query |
+| Left / Right | Move one character. At the end, Right inserts the selection in the shell |
+| Ctrl-Left / Ctrl-Right or Alt-B / Alt-F | Move by word |
+| Ctrl-W / Alt-D | Delete the previous or next word |
+| Ctrl-U / Ctrl-K | Cut from the cursor to the start or end |
+| Ctrl-Y | Restore the last cut or deleted word |
+| F2 | Choose columns, age format, colours and motion. Press Enter to save |
+| Ctrl-T | Hide or show result columns |
+| Ctrl-R / Ctrl-S | Move to the next or previous match |
+| Ctrl-F | Cycle through fuzzy, literal and smart case |
 | Up / Down | Move in the direction of the arrow |
-| Ctrl-O | Choose global, local or a hostname |
+| Ctrl-O | Choose global, local or specific hosts |
 | Ctrl-D | Show or hide repeated commands |
-| Right Arrow / Enter | Insert the selection for editing |
-| Ctrl-G / Esc | Cancel and restore the original line |
+| Enter | Insert the selection for editing |
+| Ctrl-G / Esc | Cancel and restore the original line. Esc dismisses suggestions first |
 
-The prompt shows the active scope and the selected command’s host. Press Ctrl-O, type part of a hostname and press Enter to filter without losing your query. [Picker settings](docs/local.md#settings) let you change the prompt, put results below it or fit everything on one line.
+Try `gsts` to find `git status`. Ctrl-R favours close matches and matching case. Type an uppercase letter to require exact case. An empty query shows recent commands first.
+
+The prompt shows the active scope and the selected command’s host. Type `@` for hosts and scope or `$` for filters. Use the arrows to choose and press Tab or Enter to accept. Press Ctrl-O, mark hosts with Space and press Enter to filter without losing your query. [Picker settings](docs/local.md#settings) let you change the prompt, put results below it or fit everything on one line.
 
 ## Search from the command line
 
 ```sh
 recursh search 'workspace cargo'
 recursh search --project --failed --since 7d
+recursh search 'cargo duration:100ms..2s exit:1..127'
 recursh search 'git @laptop !fetch'
 recursh status --verbose
 ```

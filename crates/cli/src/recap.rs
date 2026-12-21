@@ -5,6 +5,7 @@
 )]
 mod data;
 mod scene;
+pub use scene::aurora;
 mod stats;
 use stats::Stats;
 use time::OffsetDateTime;

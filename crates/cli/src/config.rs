@@ -6,33 +6,50 @@ use std::{env, fs, io};
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    search: Search,
+    pub search: Search,
     pub ui: Ui,
 }
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Search {
+pub struct Search {
+    pub mode: crate::matching::Mode,
+    pub hosts: Vec<String>,
     scope: Option<String>,
 }
-#[derive(Default, Deserialize)]
+#[derive(Default, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Ui {
+    pub age: Age,
+    pub palette: Palette,
     pub theme: Theme,
     pub motion: Motion,
     pub prompt: Option<String>,
+    pub panel: Option<bool>,
+    pub columns: Option<Vec<Column>>,
+    pub wrap: Option<bool>,
     pub context: ContextLabel,
     pub position: Position,
     style: Option<String>,
 }
-#[derive(Default, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Column {
+    Age,
+    Exit,
+    Duration,
+    Shell,
+    Path,
+    Host,
+}
+#[derive(Default, Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
-    #[default]
     Terminal,
+    #[default]
     Aurora,
     Plain,
 }
-#[derive(Default, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Default, Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum ContextLabel {
     #[default]
@@ -40,20 +57,66 @@ pub enum ContextLabel {
     Host,
     HostAge,
 }
-#[derive(Default, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Default, Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Position {
     #[default]
     Above,
     Below,
 }
-#[derive(Default, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Default, Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Motion {
-    Off,
     #[default]
+    Auto,
+    Off,
     Subtle,
     Ambient,
+    #[serde(alias = "rich")]
+    Fine,
+}
+#[derive(Default, Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Age {
+    #[default]
+    Auto,
+    Relative,
+    Seconds,
+    Iso,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Palette(String);
+impl Palette {
+    pub fn name(&self) -> &str {
+        &self.0
+    }
+}
+impl Default for Palette {
+    fn default() -> Self {
+        Self("auto".into())
+    }
+}
+impl TryFrom<String> for Palette {
+    type Error = &'static str;
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        if name.is_empty()
+            || name.len() > 48
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err("invalid palette name");
+        }
+        Ok(Self(name))
+    }
+}
+impl Ui {
+    pub fn fields(&self) -> &[Column] {
+        self.columns
+            .as_deref()
+            .unwrap_or(&[Column::Duration, Column::Age, Column::Host])
+    }
 }
 impl Config {
     pub fn load() -> Result<Self> {
@@ -61,7 +124,7 @@ impl Config {
         match fs::read_to_string(&path) {
             Ok(data) => toml::from_str(&data).map_err(|_| {
                 anyhow::anyhow!(
-                    "invalid Recursh config.toml, check [search] scope and [ui] settings"
+                    "invalid Recursh config.toml, check [search] scope, mode and [ui] settings"
                 )
             }),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),

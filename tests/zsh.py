@@ -1,10 +1,12 @@
 """Exercise only synthetic history in a disposable login and kernel keyring."""
+import base64
 import fcntl
 import json
 import os
 from pathlib import Path
 import pty
 import select
+import socket
 import struct
 import subprocess
 import sys
@@ -15,16 +17,30 @@ import time
 
 def navigation(root, cli, send, expect):
     """Drive the real widget across viewport boundaries with a full result set."""
+    size = 100000 if "--large" in sys.argv else 10000
     path = Path(root) / "navigation.ndjson"
     with path.open("w") as out:
-        for i in range(10000):
+        for i in range(size):
             stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1700000000 - i))
             print(json.dumps(dict(id=str(i), command=f"echo bench-{i:05}",
                                   cwd=f"/row-{i:05}", hostname="test-host",
                                   timestamp=stamp, duration_ns=1000, exit=0)), file=out)
-    assert b"Imported 10000" in cli("import", "atuin", path)
+        print(json.dumps(dict(id="old", command="ben", cwd="/old", hostname="test-host",
+                              timestamp="2001-01-01T00:00:00Z", duration_ns=1000, exit=0)), file=out)
+    assert f"Imported {size + 1}".encode() in cli("import", "atuin", path)
+    best = cli("search", "--mode", "fuzzy", "--json", "--limit", "1", "ben")
+    assert json.loads(best)["command"] == "ben"
     send("bench-\x12\t")
     expect("/row-00000")
+    edits = []
+    for _ in range(10):
+        start = time.monotonic()
+        send("0")
+        expect("): bench-0")
+        edits.append(1000 * (time.monotonic() - start))
+        send("\x7f")
+        expect("): bench-")
+    print(f"{size:,} commands, query edits: median {sorted(edits)[5]:.2f} ms, max {max(edits):.2f} ms")
     down, up = "\x1b[B", "\x1b[A"
     timings = []
     for i in range(1, 41):
@@ -57,7 +73,7 @@ def navigation(root, cli, send, expect):
 
 def exercise(root):
     binary = Path(sys.argv[1]).resolve()
-    env = dict(HOME=root, XDG_STATE_HOME=root, TERM="xterm",
+    env = dict(HOME=root, XDG_STATE_HOME=root, TERM="xterm", SSH_TTY="synthetic",
                PATH=f"{binary.parent}:/usr/bin:/bin", PS1="READY> ")
     pid, fd = pty.fork()
     if pid == 0:
@@ -124,9 +140,9 @@ def exercise(root):
         expect("):")
         send("needle\t")
         expect("\x1b[?1049h")
-        expect("global distinct")
+        expect("F2 Setup")
         send("\x04")
-        expect("global all")
+        expect("   repeats")
         send("\t")
         expect("\x1b[?1049l")
         expect("): needle")
@@ -149,32 +165,165 @@ def exercise(root):
         expect("READY> ")
         # Right hands the selection to ZLE. Edits land at the end without running it.
         send("needle\x12\t")
-        expect("Tab compact")
+        expect("F2 Setup")
         send("\x1b[C")
         expect("READY> echo synthetic-needle")
         send("-edited")
         expect("-edited")
-        send("\x03")
+        # Clear the edit buffer without racing ZLE's interrupt handler.
+        send("\x15\r")
         expect("READY> ")
         assert cli("history", "--json").count(b"synthetic-needle") == 1
         # While ZLE waits for a selection, another shell submits new executions.
-        def capture(text):
+        def capture(text, host="other"):
             stamp = str(time.time_ns() // 1000)
-            fields = [text, "/other", "/other", "other", "peer", "5.9",
+            fields = [text, "/other", "/other", host, "peer", "5.9",
                       "/bin/zsh", stamp, stamp, "0"]
             subprocess.run([binary, "__hook", "capture"], env=env,
                            input="\0".join(fields).encode(), check=True)
 
+        capture("git status")
+        capture("Git Status")
+        capture("git submodule status")
+        capture("git s-t-a")
+        def search(*args):
+            return [json.loads(row)["command"] for row in cli("search", "--json", *args).splitlines()]
+
+        assert search("--mode", "fuzzy", "--limit", "2", "git sta") == ["git status", "Git Status"]
+        assert search("--mode", "fuzzy", "Git Sta") == ["Git Status"]
+        assert search("--mode", "smart", "git sta @other") == ["git submodule status", "Git Status", "git status"]
+        assert search("gsts") == []
+        send("gsts\x12")
+        expect("[global] (other): gsts")
+        send("\x06")
+        expect("[global literal]")
+        send("\x06")
+        expect("[global smart]")
+        send("\x06\x1b[C")
+        expect("READY> git status")
+        send("\x03")
+        expect("READY> ")
+
+        capture("echo age-probe")
+        assert search("duration:<100 exit:0..2 since:1h age-probe") == ["echo age-probe"]
+        assert not search("duration:>=100 age-probe")
+        send("age-probe since:3s \x12\t")
+        expect("F2 Setup")
+        expect("No matching commands")
+        send("\x07")
+        expect("READY> ")
+        send("\x15\r")
+        expect("READY> ")
+
+        long_command = "echo wrap-check " + "a" * 40 + " --last-argument"
+        capture(long_command)
+        send("wrap-check\x12")
+        expect("): wrap-check")
+        send("\t")
+        expect("     --last-argument")
+        send("?")
+        expect("Command details")
+        expect(long_command)
+        expect("Directory")
+        expect("/other")
+        expect("c Copy command")
+        send("c")
+        expect("\x1b]52;c;" + base64.b64encode(long_command.encode()).decode() + "\x07")
+        expect("     --last-argument")
+        send("?")
+        expect("Command details")
+        send("\x1b")
+        expect("     --last-argument")
+        send("\x15\x1b[200~" + long_command + "\x1b[201~")
+        expect(long_command)
+        send("\r")
+        expect("READY> " + long_command)
+        send("\x15\r")
+        expect("READY> ")
+        capture("echo host-probe", socket.gethostname())
+        capture("echo host-probe", "cedar")
+        capture("echo host-probe", "amber")
+        capture("echo host-probe", "luna")
+        for args in [("--host", "amber", "--host", "cedar", "host-probe"),
+                     ("@amber @cedar host-probe",)]:
+            hosts = [json.loads(row)["host"] for row in cli("search", "--json", "--all", *args).splitlines()]
+            assert hosts == ["amber", "cedar"], hosts
+        send("host-probe \x12")
+        expect("): host-probe ")
+        send("@loc")
+        expect("Tab @local")
+        send("\r")
+        expect(f"[local] ({socket.gethostname()[:12]}): host-probe")
+        send("@glo\t")
+        expect("[global] (luna): host-probe")
+        send("\t")
+        expect("F2 Setup")
+        send("$")
+        expect("Age or date range")
+        expect("Run time in ms")
+        send("\x1b[B\r")
+        expect("Under 100 milliseconds")
+        send("<100\t")
+        expect("host-probe duration:<100 ")
+        send("\x07")
+        expect("READY> host-probe")
+        send("\x15\r")
+        expect("READY> ")
+        send("host-probe \x12")
+        expect("): host-probe ")
+        send("\x01abc")
+        expect("): abchost-probe ")
+        send("\x1b[D\x1b[C\x17")
+        expect("): host-probe ")
+        send("\x1b[F")
+        send("wrong-word  ")
+        expect("): host-probe wrong-word  ")
+        send("\x17")
+        expect("): host-probe ")
+        send("@am")
+        expect("Tab @amber")
+        send("\t")
+        expect("): host-probe @amber ")
+        send("@c")
+        expect("Tab @cedar")
+        send("\t")
+        expect("): host-probe @amber @cedar ")
+        send("\t")
+        header = expect("Hostname")
+        assert b"Command" in header and b"Age" in header and b"Duration" in header
+        expect("F2 Setup")
+        send("\x14")
+        expect(" > echo ")
+        send("\x14")
+        expect("Hostname")
+        send("\r")
+        expect("READY> echo host-probe")
+        send("\x15\r")
+        expect("READY> ")
+        send("host-probe\x12")
+        expect("): host-probe")
+        send("\x0famber ")
+        expect("[x] Host  @amber")
+        send("\x15cedar ")
+        expect("[x] Host  @cedar")
+        send("\r")
+        expect("@amber, cedar: host-probe")
+        send("\t\x04")
+        expect("   repeats")
+        send("\x07")
+        expect("READY> host-probe")
+        send("\x15\r")
+        expect("READY> ")
         send("freshmarker\x12")
         expect("No matching commands")
         expect("(recursh): freshmarker")
         capture("echo freshmarker-one")
-        expect("echo freshmarker-one")
+        expect("echo \x1b[4mfreshmarker\x1b[24m-one")
         capture("echo freshmarker-two")
-        expect("echo freshmarker-one")
+        expect("echo \x1b[4mfreshmarker\x1b[24m-one")
         send("\t")
-        expect("echo freshmarker-two")
-        expect("echo freshmarker-one")
+        expect("echo \x1b[4mfreshmarker\x1b[24m-two")
+        expect("echo \x1b[4mfreshmarker\x1b[24m-one")
         send("\r")
         expect("READY> echo freshmarker-one")
         send("\x03")
@@ -198,7 +347,7 @@ def exercise(root):
         send("\x1b")
         expect("@other: freshmarker")
         send("\x0flocal\r")
-        expect("[local] (other): freshmarker")
+        expect("[local] (recursh): freshmarker")
         send("\x0fglobal\r")
         expect("[global] (other): freshmarker")
         send("\r")
@@ -209,13 +358,20 @@ def exercise(root):
         assert cli("history", "--json") == cli("search", "--all", "--json")
         config = Path(root) / ".config/recursh/config.toml"
         config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text('[search]\nhosts=["amber","cedar"]\n')
+        send("host-probe\x12")
+        expect("@amber, cedar: host-probe")
+        send("\x07")
+        expect("READY> host-probe")
+        send("\x15\r")
+        expect("READY> ")
         config.write_text('[ui]\nstyle="inline"\nposition="below"\nprompt="find> "\ncontext="host-age"\n')
         send("freshmarker\x12")
         expect("[global] find> freshmarker")
-        expect("echo freshmarker-two")
+        expect("echo \x1b[4mfreshmarker\x1b[24m-two")
         expect("other")
         send("\t\x1b[B")
-        expect("> echo freshmarker-one")
+        expect("> echo \x1b[4mfreshmarker\x1b[24m-one")
         send("\x07")
         expect("READY> freshmarker")
         send("\x03")
@@ -223,7 +379,7 @@ def exercise(root):
         config.write_text('[search]\nscope="local"\n[ui]\nstyle="expanded"\n')
         send("\x12")
         expect("\x1b[?1049h")
-        expect("local distinct")
+        expect("[local]")
         send("\x1b")
         expect("READY> ")
         assert b"false" in cli("search", "--failed", "--since", "1h", "exit:1 false")
@@ -243,6 +399,8 @@ def exercise(root):
             assert b"Imported 1" in cli("import", source, path)
             assert b"1 duplicates" in cli("import", source, path)
         assert len(cli("search", "imported-").splitlines()) == 4
+        assert json.loads(cli("status", "--json"))["local"]["imported"] == 4
+        assert b"4 imported" in cli("status")
         demo = Path(root) / "demo.ndjson"
         demo.write_bytes(cli("recap", "--demo", "--export"))
         assert b"Would import 15295" in cli("import", "atuin", demo, "--dry-run")
@@ -256,20 +414,68 @@ def exercise(root):
         assert b"DEMO" not in html[:1500]
         assert cli("recap", "--year", "1900", "--export") == b""
         assert b"\x1b[48;2;" not in command("recursh recap --demo")
-        config.write_text('[ui]\nstyle="expanded"\ntheme="aurora"\n')
+        config.write_text('[ui]\nstyle="expanded"\n')
         command("export COLORTERM=truecolor")
+        config.write_text('[ui]\nstyle="expanded"\nmotion="ambient"\ncolumns=["duration","exit","host","age"]\n')
+        send("\x12")
+        header = expect("Hostname")
+        assert b"Duration" in header and b"Exit" in header and b"Age" in header
+        expect("› ")
+        send("\x1bOQ")
+        expect("Picker settings")
+        send("\x1b[B\x1b[B \x1b[B\x1b[D")
+        expect("Started (UTC)")
+        assert 'motion="ambient"' in config.read_text()
+        send("sS\r")
+        expect("Started (UTC)")
+        assert 'motion="fine"' in config.read_text()
+        assert 'age = "iso"' in config.read_text()
+        # Enter persists the preview across picker restarts.
+        send("\x07")
+        expect("READY> ")
+        send("\x12")
+        expect("Started (UTC)")
+        # Opening Setup again discovers new files. Escape restores the original colours.
+        themes = config.parent / "themes"
+        themes.mkdir()
+        (themes / "dusk.toml").write_text(
+            'background="#123456"\nforeground="#ffffff"\naccent="#ffaabb"\nselection="#abcdef"\n')
+        send("\x1bOQ")
+        expect("Picker settings")
+        send("sS\x1b[B\x1b[D")
+        expect("\x1b[48;2;18;52;86m")
+        expect("dusk")
+        send("\x1b")
+        expect("Started (UTC)")
+        assert "dusk" not in config.read_text()
+        send("\x07")
+        expect("READY> ")
+        config.write_text('[ui]\nstyle="expanded"\n')
         send("\x12")
         expect("\x1b[48;2;")
-        send("needle\t")
+        expect("› ")
+        send("needle")
+        expect("› needle")
+        send("\t")
         expect("\x1b[?1049l")
         expect("\x1b[48;2;")
         send("\r")
         expect("READY> echo synthetic-needle")
         send("\x03")
         expect("READY> ")
+        config.write_text('[search]\nmode="smart"\n[ui]\ntheme="plain"\n')
+        send("needle\x12")
+        frame = expect("[global smart]")
+        assert b"echo synthetic-needle" in frame
+        assert b"\x1b[48;2;" not in frame and b"\x1b[4m" not in frame
+        send("\x07")
+        expect("READY> needle")
+        send("\x03")
+        expect("READY> ")
+        config.write_text('[ui]\nstyle="expanded"\n')
         command("export NO_COLOR=1")
         send("\x12")
-        assert b"\x1b[48;2;" not in expect("Tab compact")
+        assert b"\x1b[48;2;" not in expect("F2 Setup")
         send("\x1b")
         expect("READY> ")
         command("unset NO_COLOR")

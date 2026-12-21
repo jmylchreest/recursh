@@ -44,60 +44,95 @@ fn choices<'a>(hosts: impl Iterator<Item = &'a str>) -> Vec<Choice> {
         .collect()
 }
 
+pub(super) fn initial_hosts(view: &mut super::View) -> Result<Vec<String>> {
+    let fixed = view.host.clone();
+    if fixed.is_empty() {
+        view.host = crate::config::Config::load()?.search.hosts;
+    }
+    Ok(fixed)
+}
+
 impl Screen {
     pub(super) fn change_scope(
         &mut self,
         live: &mut LiveHistory<'_>,
         view: &mut super::View,
-        fixed_host: Option<&str>,
+        fixed_host: &[String],
         deadline: &mut Instant,
         exchange: impl Fn() -> Result<Option<std::path::PathBuf>>,
     ) -> Result<bool> {
-        let current = match &view.host {
+        let current = match view.host.first() {
             Some(host) => Choice::Host(host.clone()),
             None if view.scope.shared => Choice::Global,
             None => Choice::Local,
         };
-        let choice = self.choose_scope(live, &current, fixed_host, deadline)?;
+        let mut marked: BTreeSet<_> = view.host.iter().cloned().collect();
+        let choice =
+            self.choose_scope(live, (&current, &*view), fixed_host, deadline, &mut marked)?;
         let Some(choice) = choice else {
             return Ok(false);
         };
         match choice {
-            Choice::Host(host) => view.host = Some(host),
+            Choice::Host(host) => {
+                view.host = if marked.contains(&host) {
+                    marked.into_iter().collect()
+                } else {
+                    vec![host]
+                }
+            }
             Choice::Global | Choice::Local => {
                 let global = choice == Choice::Global;
-                if global != view.scope.shared {
-                    live.set_scope(if global { exchange()? } else { None })?;
-                    view.scope.shared = global;
-                }
-                view.host = fixed_host.map(str::to_owned);
+                self.set_scope(live, view, fixed_host, global, exchange)?;
             }
         }
         Ok(true)
     }
 
+    pub(super) fn set_scope(
+        &mut self,
+        live: &mut LiveHistory<'_>,
+        view: &mut super::View,
+        fixed_host: &[String],
+        global: bool,
+        exchange: impl Fn() -> Result<Option<std::path::PathBuf>>,
+    ) -> Result<()> {
+        if global != view.scope.shared {
+            let dir = if global { exchange()? } else { None };
+            self.working("Loading history", || live.set_scope(dir))?;
+            view.scope.shared = global;
+        }
+        view.host = fixed_host.to_vec();
+        self.completion = super::complete::Completion::default();
+        Ok(())
+    }
+
     fn choose_scope(
         &mut self,
         live: &mut LiveHistory<'_>,
-        current: &Choice,
-        fixed_host: Option<&str>,
+        current: (&Choice, &super::View),
+        fixed_host: &[String],
         deadline: &mut Instant,
+        marked: &mut BTreeSet<String>,
     ) -> Result<Option<Choice>> {
+        self.clear_image()?;
         let expanded = self.expanded;
         if !expanded {
             self.toggle()?;
         }
         // The prompt animation must not repaint over the selector while polling.
         let glow = self.glow.take();
+        self.relative = None;
         let mut filter = String::new();
-        let mut focus = Some(current.clone());
+        let mut focus = Some(current.0.clone());
+        let mut edited = false;
         let choice = 'refresh: loop {
             // Include hosts beyond the result limit and before command deduplication.
             let options = choices(
                 live.history()
                     .events()
                     .map(|e| e.host)
-                    .filter(|host| fixed_host.is_none_or(|h| h == *host)),
+                    .filter(|host| current.1.local_host().is_none_or(|local| local == *host))
+                    .filter(|host| fixed_host.is_empty() || fixed_host.iter().any(|h| h == *host)),
             );
             let mut selected = 0;
             loop {
@@ -113,9 +148,14 @@ impl Screen {
                         .unwrap_or(0);
                 }
                 selected = selected.min(matches.len().saturating_sub(1));
-                self.scope_list(&matches, selected, current, &filter)?;
+                self.scope_list(&matches, selected, current.0, &filter, marked)?;
                 let key = match wait(self, live, deadline)? {
-                    Input::Resize => continue,
+                    Input::Resize | Input::Clock => continue,
+                    Input::Paste(text) => {
+                        super::paste_query(&mut filter, &text);
+                        selected = 0;
+                        continue;
+                    }
                     Input::Refresh => {
                         focus = matches.get(selected).copied().cloned();
                         live.refresh()?;
@@ -125,6 +165,28 @@ impl Screen {
                 };
                 match (key.code, key.modifiers.contains(KeyModifiers::CONTROL)) {
                     (KeyCode::Esc, _) | (KeyCode::Char('c' | 'g'), true) => break 'refresh None,
+                    (KeyCode::Char(' '), false) => {
+                        if let Some(Choice::Host(host)) = matches.get(selected) {
+                            if !marked.remove(host) {
+                                marked.insert(host.clone());
+                            }
+                            edited = true;
+                        }
+                    }
+                    (KeyCode::Enter, _)
+                        if edited && matches!(matches.get(selected), Some(Choice::Host(_))) =>
+                    {
+                        break 'refresh Some(marked.first().map_or_else(
+                            || {
+                                if current.1.scope.shared {
+                                    Choice::Global
+                                } else {
+                                    Choice::Local
+                                }
+                            },
+                            |host| Choice::Host(host.clone()),
+                        ));
+                    }
                     (KeyCode::Enter, _) if !matches.is_empty() => {
                         break 'refresh Some(matches[selected].clone());
                     }
@@ -135,18 +197,7 @@ impl Screen {
                     (KeyCode::Tab, _) | (KeyCode::Char('o'), true) => {
                         selected = (selected + 1) % matches.len().max(1);
                     }
-                    (KeyCode::Backspace, _) => {
-                        filter.pop();
-                        selected = 0;
-                    }
-                    (KeyCode::Char('u'), true) => {
-                        filter.clear();
-                        selected = 0;
-                    }
-                    (KeyCode::Char(c), false) if filter.len() < 4096 => {
-                        filter.push(c);
-                        selected = 0;
-                    }
+                    _ if super::edit_query(&mut filter, key) => selected = 0,
                     _ => {}
                 }
             }
@@ -165,6 +216,7 @@ impl Screen {
         selected: usize,
         current: &Choice,
         filter: &str,
+        marked: &BTreeSet<String>,
     ) -> Result<()> {
         let (w, h) = terminal::size()?;
         let mut frame = Vec::new();
@@ -183,19 +235,25 @@ impl Screen {
                 break;
             };
             let mark = if i == selected { "> " } else { "  " };
-            let hint = if *item == current { "  (current)" } else { "" };
-            write!(
-                frame,
-                "{}",
-                clip(&format!("{mark}{}{hint}", item.label()), w)
-            )?;
+            let kind = match item {
+                Choice::Host(host) if marked.contains(host) => "[x] Host",
+                Choice::Host(_) => "[ ] Host",
+                _ if *item == current => "Current",
+                _ => "Scope",
+            };
+            let label = if w >= 24 {
+                format!("{mark}{kind:<10}{}", item.label())
+            } else {
+                format!("{mark}{}", item.label())
+            };
+            write!(frame, "{}", clip(&label, w))?;
         }
         if h >= 4 {
             queue!(frame, MoveTo(0, h - 1))?;
             write!(
                 frame,
                 "{}",
-                clip("Type a hostname  ↑↓ select  Enter apply  Esc back", w)
+                clip("Space mark hosts  Enter apply  ↑↓ move  Esc back", w)
             )?;
         }
         let cursor = u16::try_from(input.width())?;

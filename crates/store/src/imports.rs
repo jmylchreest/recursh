@@ -19,6 +19,9 @@ impl Store {
         }
         serde_json::from_slice(&open(key, FILE.as_bytes(), &data)?).map_err(|_| Error::Invalid)
     }
+    pub(super) fn import_count(&self, key: &Key) -> Result<usize> {
+        Ok(self.imports(key)?.into_values().flatten().count())
+    }
     fn save_imports(&self, key: &Key, map: &Imported) -> Result<()> {
         let bytes = Zeroizing::new(serde_json::to_vec(map).map_err(|_| Error::Invalid)?);
         if bytes.len() as u64 + 28 > MAX {

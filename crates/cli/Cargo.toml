@@ -15,6 +15,9 @@ fish = []
 powershell = []
 
 [dependencies]
+tempfile.workspace = true
+base64ct = { version = "=1.8.3", features = ["alloc"] }
+toml_edit = "=0.25.21"
 serde.workspace = true
 toml = { version = "=1.2.3", default-features = false, features = ["serde", "parse", "std"] }
 time = { version="=0.3.55",default-features=false,features=["std","parsing"] }

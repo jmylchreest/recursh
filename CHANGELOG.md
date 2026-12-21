@@ -2,11 +2,32 @@
 
 ## [Unreleased]
 
+### Added
+
+- Edit the search query with your shell’s cursor style. Move by character or word, cut text and restore it with Ctrl-Y.
+- Paste text into the picker without triggering shortcuts or submitting a selection on terminals with bracketed paste.
+- Press `c` in command details to copy the original command using the desktop clipboard or OSC 52. The wider dialog shows multiline commands in a separate block.
+- Press `?` in the expanded list to inspect the selected command. F2 opens grouped settings for columns, live ages, wrapping, palettes and motion. Preview changes live and press Enter to save.
+- Load custom Aurora palettes from `themes/*.toml` beside the config file. A soft Aurora glow runs along the bottom edge of the results header.
+- Search by age, calendar date, duration or exit code with comparisons and inclusive ranges.
+- Aurora defaults to Fine in expanded panels with Kitty graphics support and Subtle on other true-colour layouts.
+- Open host and scope suggestions with `@` or browse filters with `$`. Press Tab or Enter to accept. Ctrl-T toggles metadata columns. Long selections wrap onto a second line.
+- Mark multiple hosts with Space in Ctrl-O, repeat `--host` or set `search.hosts`. Expanded results align host, age, exit status and duration.
+- Ctrl-W deletes the previous word in the picker and host filter. A separate working line appears only for slow operations.
+- Ctrl-R ranks fuzzy matches with smart case. Press Ctrl-F to switch modes or use `search --mode` from scripts.
+- The picker underlines matching text and shows your position in the expanded list. Expanded Aurora wraps the query inside a padded prompt with a separate status line. Set `motion = "fine"` for animated northern lights or compare all styles with `./dev picker`.
+
+### Fixed
+
+- Status lists captured and imported executions separately.
+- Remove blank lines from release checksums and verify them with shasum.
+- Pass the release PR token to release-plz through `GIT_TOKEN`.
+
 ## [0.0.3] - 2026-12-21
 
 ### Added
 
-- Show the active scope in the picker. Press Ctrl-O to choose global, local or a recorded hostname without editing your query.
+- In the picker, local scope matches only the current hostname. Press Ctrl-O to choose global, local or a recorded hostname without editing your query.
 
 ### Changed
 

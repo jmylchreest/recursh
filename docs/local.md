@@ -14,14 +14,42 @@ recursh stats top --local
 
 Ctrl-R searches the full history in scope and shows up to 10,000 matches. Each edit searches that history again, so narrowing the query can surface older commands. The standalone picker and `recursh search` default to 20 results. Use `recursh search --limit 100` to see more.
 
+The picker starts in fuzzy mode. Press Ctrl-F to switch modes without losing the query.
+
+- `fuzzy` matches each fragment in character order. Try `gsts` for `git status`. Exact commands come first, followed by matches with fewer scattered fragments, smaller gaps, matching case and earlier positions. Recency breaks ties.
+- `literal` requires contiguous, case-sensitive fragments in any order.
+- `smart` works like literal search but ignores case for lowercase queries. Fuzzy uses the same case rule. Uppercase in a search fragment makes all fragments case-sensitive.
+
+Non-interactive `recursh search` defaults to literal matching. Use `recursh search --mode fuzzy gsts` to rank results. The separate `--literal` flag disables inline filter syntax.
+
 Search applies filters before selecting the newest occurrence of each command. Use `--all` for repeats. History always includes repeats. Stats counts executions by exact command.
 
-The standalone picker prints your selection. In the shell widget, Right Arrow or Enter puts the selection on the command line with the cursor at the end. Use your usual shell editing keys. For a multiline command, press Enter at the confirmation prompt. Ctrl-U clears the query. Press Ctrl-R again for an older match or Ctrl-S for a newer one. Ctrl-P moves up and Ctrl-N moves down. Ctrl-D toggles repeats. Escape, Ctrl-C and Ctrl-G cancel.
+The standalone picker prints your selection. In the shell widget, Enter puts the selection on the command line for editing. Right Arrow does the same when the cursor is at the end of the query. Multiline commands require confirmation.
 
-Press Ctrl-O to choose a scope. Type part of a hostname to narrow the list, use the arrows to highlight a match and press Enter to apply it. Escape returns to the unchanged query. Type `@` to list only hosts. A host selection such as `@laptop` filters by the exact recorded hostname before duplicate commands are removed.
+Use these keys to edit the search query. The picker keeps the cursor shape and blink setting active when it opens.
 
-- `global` includes local history and available verified peers. On an unpaired machine it returns the same records as `local`.
-- `local` includes this installation and its restored and imported history. It can contain multiple hostnames.
+| Key | Action |
+| --- | --- |
+| Home or Ctrl-A, End or Ctrl-E | Move to the start or end |
+| Left or Ctrl-B, Right | Move one character |
+| Ctrl-Left or Alt-B, Ctrl-Right or Alt-F | Move back or forward by one word |
+| Backspace or Ctrl-H, Delete | Delete the previous or next character |
+| Ctrl-W or Alt-Backspace, Alt-D or Ctrl-Delete | Cut the previous or next word |
+| Ctrl-U, Ctrl-K | Cut to the start or end |
+| Ctrl-Y | Insert the last cut from this picker session |
+
+Words are separated by whitespace. The Ctrl-O filter also supports Ctrl-W, Alt-Backspace, Ctrl-H and Ctrl-U. Ctrl-F cycles matching modes. Press Ctrl-R again for the next match or Ctrl-S for the previous one. Ctrl-P moves up and Ctrl-N moves down. Ctrl-D toggles repeats. Escape, Ctrl-C and Ctrl-G cancel.
+
+At the start of a word, type `@` for hosts and scope or `$` for other filters. Type a few letters to narrow the menu. Use Up and Down to choose, Enter or Tab to accept and Escape to dismiss. Accepting a suggestion keeps the picker open.
+
+- Choose `@local` or `@global` to switch scope. These menu actions leave the search text intact. Choosing a hostname inserts `@hostname`. A host named `local` or `global` has a separate Hostname entry.
+- Type `$du` and press Tab to insert `duration:`. Choose an example or type your own value. Try `$since`, `$exit`, `$cwd`, `$project` or `$exclude` for the other filters. Directory suggestions use recorded paths without whitespace.
+- The `$` menu only inserts query syntax. It never expands shell variables. Search for `$PATH` as usual. Escape a word with a leading backslash or use `--literal` to skip suggestions.
+
+Press Ctrl-O to choose a scope. Type part of a hostname and press Enter to select it. To include several hosts, mark each with Space, then press Enter. Ctrl-U clears the filter and keeps your marks. Escape returns to the unchanged query. Type `@` to list only hosts. A host selection such as `@laptop` filters by the exact recorded hostname before duplicate commands are removed.
+
+- `global` includes local history and available verified peers. This includes imported commands from other hosts.
+- In the picker, `local` matches only this machine’s current hostname in this installation’s history. Switch to `global` to find commands recorded before a hostname change. Non-interactive `--local` still reads the full installation history without contacting peers.
 - The host list uses the current scope, including hosts outside the visible results. Choose `global` or `local` to clear the picker’s host filter. Existing query filters and `--host` still apply.
 
 The picker checks for new commits every 200 ms. Local updates add new records to the open index. A change in the shared directory triggers a full verification and reload. Locking or purging invalidates an open view. Printed results are snapshots.
@@ -40,7 +68,21 @@ recursh search 'exit:1 project:recursh'
 recursh search --literal '!push'
 ```
 
-Inline `@name` matches a recorded hostname. Use `--device` for a local alias or fingerprint prefix. `--project` uses the current repository's registered worktree paths. Inline `project:name` matches a directory component. `cwd:/path` matches one directory. Prefix a reserved token with a backslash to treat it literally. Time units are us, ms, s, m, h, d and w. The duration comparator must be strict. Exit code -1 denotes unknown status for native history imports. Unknown times use 0.
+Inline `@name` matches a recorded hostname. Use `@atlas @luna git` or `recursh search --host atlas --host luna git` to include either host. Inline filters can narrow a command-line host selection. Use `--device` for a local alias or fingerprint prefix. `--project` uses the current repository's registered worktree paths. Inline `project:name` matches a directory component. `cwd:/path` matches one directory. Prefix a reserved token with a backslash to treat it literally. Time units are us, ms, s, m, h, d and w. Exit code -1 denotes unknown status for native history imports. Unknown times use 0.
+
+Use `<`, `<=`, `=`, `>=`, `>` or an inclusive range with `duration:`, `exit:` and `since:`. The corresponding CLI flags accept the same values. Quote comparisons in the shell.
+
+| Filter | Matches |
+| --- | --- |
+| `duration:<100` | Under 100 milliseconds. Bare durations use milliseconds. |
+| `duration:100ms..2s` | From 100 milliseconds through two seconds |
+| `exit:1..127` | Exit codes 1 through 127 |
+| `since:1h` | The last hour |
+| `since:10s..500s` | Between 10 and 500 seconds old |
+| `since:2026-01-01..2026-01-31` | All of January in UTC |
+| `since:2026-01-01T10:30:00Z` | At or after that instant |
+
+Relative filters update once a second while the picker is open. For relative times, `since:>1h` means older than an hour. For dates, `since:>2026-01-01` means after that day.
 
 ## Settings
 
@@ -49,23 +91,62 @@ Create `config.toml` in the config directory shown by `recursh status --verbose`
 ```toml
 [search]
 scope = "global" # global or local
+mode = "fuzzy" # picker only, fuzzy, literal or smart
+# hosts = ["atlas", "luna"] # initial picker filter, all hosts by default
 
 [ui]
 style = "compact" # compact, inline or expanded
 position = "above" # above or below
-prompt = "({host}): "
+# prompt = "({host}): " # optional fixed prefix
+panel = true # padded input in expanded Aurora
+columns = ["duration", "age", "host"] # also exit, shell and path, [] for commands only
+age = "auto" # auto, relative, seconds or iso
+wrap = true # allow two lines for the selected command
 context = "none" # none, host or host-age
-theme = "terminal" # terminal, aurora or plain
-motion = "subtle" # off, subtle or ambient
+theme = "aurora" # terminal, aurora or plain
+palette = "auto" # auto, ocean, plum, ember or light
+motion = "auto" # auto, off, subtle, ambient or fine
 ```
 
 Global search includes eligible peers after pairing. Use `--local` or `--shared` for one command. Flags override `RECURSH_SCOPE`, which overrides the file. Set `RECURSH_UI` to override the initial picker style. Without a preference the widget starts compact and the standalone picker starts expanded.
 
-Compact shows one match above the query. Tab expands the list with the newest match closest to the prompt. Set `position = "below"` to put the prompt first. Use `style = "inline"` for a single line.
+Compact shows one match above the query. Tab expands the list with the first match closest to the prompt. Set `position = "below"` to put the prompt first. Use `style = "inline"` for a single line.
 
-The prompt accepts literal text, `{host}` and `{scope}`. The picker prefixes the active scope if you omit `{scope}`. The selected host takes up to 12 columns and defaults to `recursh` when unknown. For a fixed label after the scope, try `prompt = "(recursh): "` and `context = "host-age"`. This puts the host and age on the right when space permits in compact and inline views.
+Press F2 to adjust the picker. Move with Up and Down, then use Space or Left and Right to change a setting. The picker previews changes behind the menu. Press Enter to apply and save them in `config.toml` or Escape to restore the previous settings. Terminal and Plain use a text menu with the same controls. The interactive picker needs cursor positioning and keyboard events.
 
-The default theme uses terminal colours with bold selection and dim details. Aurora briefly lights the input on edits and live updates. Ambient keeps a gentle shimmer running. Off keeps static colours. Plain disables the effect. Terminals without advertised true colour and sessions with `NO_COLOR` use plain input.
+### Custom palettes
+
+Create a `themes` directory beside `config.toml`. Save a file such as `themes/dusk.toml` with these colours.
+
+```toml
+background = "#202436"
+foreground = "#e6ecff"
+accent = "#efb4df"
+selection = "#95b8ff"
+aurora = "#b89aff"
+```
+
+Open F2 and choose `dusk` under Palette, or set `palette = "dusk"` in `[ui]`. Aurora uses the palette for the prompt, header and dialogs. The optional `aurora` colour sets the second ribbon and defaults to `accent`. A thin band of colour moves along the bottom of the header. Terminals without pixel graphics use a soft background tint. Subtle pauses the glow at rest and Off removes it.
+
+Use up to 48 ASCII letters, digits, underscores or hyphens for the filename stem. Recursh skips invalid files, symlinks, built-in names and files over 8 KiB. Reopen F2 to discover new palettes.
+
+### Reading results
+
+Age updates while you browse. Auto shows seconds, minutes, hours or days, then switches to a UTC date after a week. Relative keeps counting days. Seconds shows the full age in seconds, such as `500s`. ISO shows the start time in UTC, such as `2026-01-03T12:15Z`.
+
+On true-colour terminals the expanded Aurora picker puts the query in a padded panel. It wraps as you type and keeps the end visible. The expanded table shows duration, age and hostname by default. Ctrl-T hides or restores the columns. The hostname stays on the right and columns drop away as the window narrows. A blank line separates the results and prompt. The footer shows your position and F2 Setup, with the directory when it fits. Scope and matching options appear only once, in the prompt or footer. Small windows use a single input line. Set `panel = false` to keep that layout at every size.
+
+The left margin marks the selection with `>` and failed commands with `!`. A long selection continues on an indented line. A dim ellipsis marks hidden text. Press `?` in the expanded list for the full command, start time, duration, exit code, host, shell and directory. Press `c` to copy the original command, including line breaks. Scroll with the arrows, then press `?` or Escape to return. Use Alt+? to search for a literal question mark. In compact and inline views, just type `?`. In the shell, Right Arrow inserts the full original command for editing. Multiline commands still require confirmation.
+
+Local copies use `wl-copy` on Wayland, `xclip` on X11 or `pbcopy` on macOS. The dialog closes when the helper succeeds. Over SSH or without a helper, it closes after sending an OSC 52 request. Your terminal can ignore that request. Use your terminal’s paste shortcut to paste into the search prompt. Bracketed paste treats tabs and line breaks as spaces.
+
+A custom prompt keeps the input on one line. The prompt accepts literal text, `{host}` and `{scope}`. The picker prefixes the active scope if you omit `{scope}`. The selected host takes up to 12 columns and defaults to `recursh` when unknown. For a fixed label after the scope, try `prompt = "(recursh): "` and `context = "host-age"`. This puts the host and age on the right when space permits in compact and inline views.
+
+By default, Aurora uses Fine in the expanded panel when the terminal supports pixel graphics. Compact prompts and other true-colour terminals use Subtle, which briefly lights the prompt as you type. Slow loads and refreshes show a working line after 120 ms. Large searches can show the same indicator. It disappears as soon as the work finishes. Amber signals no match. Set `motion = "off"` for a still bar or `"ambient"` for a gentle continuous wave. Use `motion = "fine"` for the moving green and violet northern lights from the recap.
+
+Fine draws a higher resolution image behind the expanded input panel on terminals advertising `xterm-kitty`, `xterm-ghostty` or `wezterm`. Choosing Fine explicitly enables four quadrants per cell in compact and inline prompts, in tmux, screen and Zellij, and on other true-colour terminals. The palette sets the Aurora header and prompt colours.
+
+Terminals without true colour use the terminal theme with underlined matches, bold selection and dim details. Set `theme = "plain"` or `NO_COLOR` for unstyled text.
 
 ## Capture
 

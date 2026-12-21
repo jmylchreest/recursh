@@ -1,5 +1,7 @@
 //! The input stays one text run so styling never splits a grapheme.
 //! Only the empty trailing cells need individually positioned highlights.
+mod pixels;
+use super::palette::{Colors, bright};
 use crate::config::{Motion, Theme, Ui};
 use crossterm::{
     cursor::{MoveTo, MoveToColumn},
@@ -24,7 +26,7 @@ pub enum Pulse {
 impl Pulse {
     const fn duration(self) -> Duration {
         Duration::from_millis(match self {
-            Self::Open => 150,
+            Self::Open => 650,
             Self::Edit => 230,
             Self::Refresh => 550,
             Self::Scope => 300,
@@ -36,6 +38,7 @@ impl Pulse {
 pub struct Glow {
     motion: Motion,
     light: bool,
+    origin: Instant,
     start: Instant,
     pulse: Pulse,
     input: String,
@@ -43,6 +46,13 @@ pub struct Glow {
     accent: Rgb,
     width: u16,
     previous: Vec<Rgb>,
+    fine: Vec<([Rgb; 2], &'static str)>,
+    colors: Colors,
+    header: Option<(u16, String)>,
+    last_edge: Option<u128>,
+    pixels: bool,
+    padding: Option<[u16; 2]>,
+    bands: Vec<Rgb>,
     next: Option<Instant>,
 }
 
@@ -55,12 +65,21 @@ impl Glow {
             .ok()
             .and_then(|s| s.rsplit(';').next()?.parse::<u8>().ok())
             .is_some_and(|bg| matches!(bg, 7 | 9..=15));
-        Some(Self::with_palette(ui.motion, light))
+        let colors = Colors::resolve(&ui.palette, light);
+        let mut glow = Self::with_palette(ui.motion, bright(colors.base));
+        glow.colors = colors;
+        glow.pixels = ui.motion != Motion::Off && pixels::supported();
+        Some(glow)
     }
     fn with_palette(motion: Motion, light: bool) -> Self {
         Self {
             motion,
             light,
+            colors: Colors::standard(light),
+            header: None,
+            last_edge: None,
+            pixels: false,
+            origin: Instant::now(),
             start: Instant::now(),
             pulse: Pulse::Open,
             input: String::new(),
@@ -68,9 +87,20 @@ impl Glow {
             accent: [0; 3],
             width: 0,
             previous: Vec::new(),
+            fine: Vec::new(),
+            padding: None,
+            bands: Vec::new(),
             next: None,
         }
     }
+    const fn effect(&self) -> Motion {
+        match self.motion {
+            Motion::Auto if self.pixels && self.padding.is_some() => Motion::Fine,
+            Motion::Auto => Motion::Subtle,
+            other => other,
+        }
+    }
+
     pub fn trigger(&mut self, pulse: Pulse) {
         self.pulse = pulse;
         self.start = Instant::now();
@@ -90,24 +120,258 @@ impl Glow {
 
         self.width = width;
         self.previous.clear();
+        self.fine.clear();
     }
 
-    fn background(&self, col: u16, elapsed: Duration) -> Rgb {
-        let base = if self.light {
-            [238, 244, 247]
+    const fn base(&self) -> Rgb {
+        self.colors.base
+    }
+
+    pub fn selected(&self, text: &str) -> String {
+        let [r, g, b] = self.colors.selection;
+        let ink = if bright(self.colors.selection) {
+            "16;21;36"
         } else {
-            [13, 24, 34]
+            "250;250;250"
         };
+        format!("\x1b[48;2;{r};{g};{b};38;2;{ink};1m{text}\x1b[0m")
+    }
+
+    pub fn header_row(&self) -> Option<u16> {
+        self.header.as_ref().map(|(row, _)| *row)
+    }
+
+    pub fn header(&mut self, location: Option<(u16, &str)>, frame: &mut Vec<u8>) -> io::Result<()> {
+        if self
+            .header
+            .as_ref()
+            .map(|(row, title)| (*row, title.as_str()))
+            != location
+        {
+            if self.pixels && location.is_none() {
+                pixels::clear_edge(frame)?;
+            }
+            self.header = location.map(|(row, title)| (row, title.to_owned()));
+            self.last_edge = None;
+        }
+        Ok(())
+    }
+
+    fn edge_color(&self, x: f32, t: f32) -> Rgb {
+        let wave = (x.mul_add(8., -t * 0.6)).sin().mul_add(0.5, 0.5);
+        let hue = blend([40, 247, 186], self.colors.aurora, wave);
+        let intensity = (x.mul_add(13., t * 0.75)).cos().mul_add(0.16, 0.5);
+        blend(self.base(), hue, intensity)
+    }
+
+    fn paint_edge(&mut self, out: &mut Vec<u8>, now: Instant) -> io::Result<()> {
+        let (Some((header_row, heading)), Some(row)) = (&self.header, self.row) else {
+            return Ok(());
+        };
+        if self.width == 0 || self.effect() == Motion::Off {
+            return Ok(());
+        }
+        let elapsed = if self.effect() == Motion::Subtle {
+            now.saturating_duration_since(self.start)
+                .min(self.pulse.duration())
+        } else {
+            now.saturating_duration_since(self.origin)
+        };
+        let tick = elapsed.as_millis() / 100;
+        if self.last_edge == Some(tick) {
+            return Ok(());
+        }
+        self.last_edge = Some(tick);
+        let clock = elapsed.as_secs_f32();
+        queue!(out, MoveTo(0, *header_row))?;
+        if self.pixels {
+            self.edge_pixels(out, clock)?;
+        } else {
+            let [fr, fg, fb] = self.colors.ink;
+            // Font-dependent underlines can cross descenders. Tint the cells instead.
+            write!(out, "\x1b[38;2;{fr};{fg};{fb}m")?;
+            // Header labels are ASCII. Keep each label in one run.
+            let mut x = 0;
+            for part in heading.split_inclusive(' ') {
+                let edge = self.edge_color(f32::from(x) / f32::from(self.width), clock);
+                let [r, g, b] = blend(self.base(), edge, 0.16);
+                write!(out, "\x1b[48;2;{r};{g};{b}m{part}")?;
+                x += u16::try_from(part.len()).unwrap_or_default();
+            }
+            out.extend_from_slice(b"\x1b[0m");
+        }
+        queue!(out, MoveTo(0, row))?;
+        Ok(())
+    }
+
+    pub fn code(&self, text: &str) -> String {
+        let [r, g, b] = blend(self.base(), self.colors.selection, 0.12);
+        let [fr, fg, fb] = self.colors.ink;
+        format!("\x1b[38;2;{fr};{fg};{fb};48;2;{r};{g};{b}m{text}\x1b[0m")
+    }
+
+    pub fn section(&self, text: &str) -> String {
+        let [r, g, b] = self.base();
+        let [ar, ag, ab] = self.colors.accent;
+        format!("\x1b[1;38;2;{ar};{ag};{ab};48;2;{r};{g};{b}m{text}\x1b[0m")
+    }
+
+    pub fn prompt_line(&self, text: &str, width: u16) -> String {
+        if self.pixels && matches!(self.motion, Motion::Auto | Motion::Fine) {
+            let [r, g, b] = self.colors.ink;
+            format!("\x1b[49;38;2;{r};{g};{b}m{text}\x1b[0m")
+        } else {
+            self.band(text, width)
+        }
+    }
+
+    pub fn band(&self, text: &str, width: u16) -> String {
+        let [r, g, b] = self.base();
+        let [fr, fg, fb] = self.colors.ink;
+        let pad = usize::from(width.saturating_sub(1)).saturating_sub(text.width());
+        format!(
+            "\x1b[38;2;{fr};{fg};{fb}m\x1b[48;2;{r};{g};{b}m{text}{}\x1b[0m",
+            " ".repeat(pad)
+        )
+    }
+
+    pub fn set_padding(&mut self, rows: Option<[u16; 2]>) {
+        self.padding = rows;
+        self.bands.clear();
+    }
+
+    // Paint only blank cells in the two margins. Keep every text run intact.
+    fn paint_padding(
+        &mut self,
+        out: &mut Vec<u8>,
+        elapsed: Duration,
+        clock: f32,
+    ) -> io::Result<bool> {
+        let Some(rows) = self.padding else {
+            return Ok(false);
+        };
+        let mut changed = false;
+        let mut index = 0;
+        for (side, row) in rows.into_iter().enumerate() {
+            let mut previous = None;
+            for x in (0..self.width).step_by(2) {
+                let pos = if side == 0 { x } else { x.saturating_sub(3) };
+                let color = self.background(
+                    f32::from(pos),
+                    elapsed,
+                    clock,
+                    if side == 0 { 0.11 } else { 0.25 },
+                );
+                let count = (self.width - x).min(2);
+                if self.bands.get(index) == Some(&color) {
+                    previous = None;
+                } else {
+                    if self.bands.len() == index {
+                        self.bands.push(color);
+                    } else {
+                        self.bands[index] = color;
+                    }
+                    if previous.is_none() {
+                        queue!(out, MoveTo(x, row))?;
+                    }
+                    if previous != Some(color) {
+                        let [r, g, b] = color;
+                        write!(out, "\x1b[48;2;{r};{g};{b}m")?;
+                    }
+                    out.extend_from_slice(&b"  "[..usize::from(count)]);
+                    previous = Some(color);
+                    changed = true;
+                }
+                index += 1;
+            }
+        }
+        Ok(changed)
+    }
+
+    #[cfg(test)]
+    pub const fn uses_pixels(&self) -> bool {
+        self.pixels
+    }
+    pub fn clear_image(&self, out: &mut impl Write) -> io::Result<()> {
+        if self.pixels {
+            pixels::clear(out)?;
+        }
+        Ok(())
+    }
+    fn quadrants(&mut self, out: &mut Vec<u8>, elapsed: Duration, clock: f32) -> io::Result<()> {
+        let used = u16::try_from(self.input.width()).unwrap_or(self.width);
+        let mut index = 0;
+        let mut changed = false;
+        for (band, row) in [
+            (0, self.padding.map(|p| p[0])),
+            (1, self.row),
+            (2, self.padding.map(|p| p[1])),
+        ] {
+            if band != 1 && row.is_none() {
+                continue;
+            }
+            let mut next = None;
+            let y = [0.085, 0.175, 0.265][band];
+            for x in 0..self.width {
+                if band == 1 && x > 0 && x < used {
+                    continue;
+                }
+                let text = band == 1 && x == 0 && used > 0;
+                let col = f32::from(x);
+                let colors = if text {
+                    ([self.colors.ink, self.base()], "")
+                } else {
+                    pixels::quadrant(
+                        [(0.25, y), (0.75, y), (0.25, y + 0.045), (0.75, y + 0.045)]
+                            .map(|(dx, v)| self.background(col + dx, elapsed, clock, v)),
+                    )
+                };
+                if self.fine.get(index) != Some(&colors) {
+                    if index == self.fine.len() {
+                        self.fine.push(colors);
+                    } else {
+                        self.fine[index] = colors;
+                    }
+                    if next != Some(x) {
+                        if let Some(row) = row {
+                            queue!(out, MoveTo(x, row))?;
+                        } else {
+                            queue!(out, MoveToColumn(x))?;
+                        }
+                    }
+                    let [[red, green, blue], [br, bg, bb]] = colors.0;
+                    write!(
+                        out,
+                        "\x1b[38;2;{red};{green};{blue};48;2;{br};{bg};{bb}m{}",
+                        if text { &self.input } else { colors.1 }
+                    )?;
+                    next = Some(if text { used } else { x + 1 });
+                    changed = true;
+                }
+                index += 1;
+            }
+        }
+        if changed {
+            out.extend_from_slice(b"\x1b[0m");
+            if let Some(row) = self.row {
+                queue!(out, MoveTo(0, row))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn background(&self, col: f32, elapsed: Duration, clock: f32, y: f32) -> Rgb {
+        let base = self.base();
         let t = elapsed.as_secs_f32();
         let phase = if self.motion == Motion::Off {
             1.
         } else {
             (t / self.pulse.duration().as_secs_f32().max(0.001)).min(1.)
         };
-        let x = f32::from(col) / f32::from(self.width.max(1));
+        let x = col / f32::from(self.width.max(1));
         let pulse = match self.pulse {
             Pulse::Open | Pulse::Refresh => (x - phase).abs().mul_add(-5., 1.).max(0.),
-            Pulse::Edit => (1. - f32::from(col.saturating_sub(1)) / 9.).max(0.),
+            Pulse::Edit => (1. - (col - phase * 12.).abs() / 8.).max(0.),
             Pulse::Scope | Pulse::Select => 1.,
         };
         let ambient = if self.motion == Motion::Ambient {
@@ -115,30 +379,55 @@ impl Glow {
         } else {
             0.
         };
-        let intensity = (0.17 * pulse).mul_add(1. - phase, 0.06 + ambient);
+        let intensity = (0.17 * pulse).mul_add(1. - phase, ambient);
+        let base = if self.effect() == Motion::Fine {
+            let sample =
+                |dy| crate::recap::aurora([10, 20, 42], self.colors.aurora, 0.84, x, y + dy, clock);
+            let sky = if self.pixels && self.padding.is_some() {
+                sample(0.)
+            } else {
+                blend(sample(-0.019), sample(0.019), 0.5)
+            };
+            if self.light {
+                blend(base, sky, 0.26)
+            } else {
+                blend(base, sky, 0.56)
+            }
+        } else {
+            base
+        };
         blend(base, self.accent, intensity)
     }
 
     pub fn paint(&mut self, out: &mut Vec<u8>, now: Instant) -> io::Result<()> {
+        self.paint_edge(out, now)?;
         let elapsed = now.saturating_duration_since(self.start);
         let active = elapsed < self.pulse.duration();
-        self.next = match self.motion {
+        self.next = match self.effect() {
             Motion::Off => None,
+            Motion::Fine => Some(now + Duration::from_millis(66)),
             Motion::Subtle if !active => None,
             _ => Some(now + Duration::from_millis(if active { 33 } else { 125 })),
         };
+        // Input pulses restart on each edit. The sky keeps moving independently.
+        let clock = now.saturating_duration_since(self.origin).as_secs_f32();
+        if self.effect() == Motion::Fine {
+            if self.pixels
+                && let Some([top, bottom]) = self.padding
+                && self.width > 0
+            {
+                return self.pixels(out, elapsed, clock, top, bottom);
+            }
+            return self.quadrants(out, elapsed, clock);
+        }
+        let padded = self.paint_padding(out, elapsed, clock)?;
         let used = u16::try_from(self.input.width()).unwrap_or(self.width);
-        let space = self.width.saturating_sub(used);
-        let tail = if self.row.is_some() {
-            space
-        } else {
-            space.min(2)
-        };
+        let tail = self.width.saturating_sub(used);
         let mut changed = false;
         let mut last = None;
         let mut last_color = None;
         for i in 0..=tail {
-            let color = self.background(i, elapsed);
+            let color = self.background(f32::from(i), elapsed, clock, 0.18);
             let index = usize::from(i);
             if self.previous.get(index) == Some(&color) {
                 continue;
@@ -158,11 +447,8 @@ impl Glow {
             }
             last = Some(i + 1);
             if !changed {
-                out.extend_from_slice(if self.light {
-                    b"\x1b[38;2;15;32;44m"
-                } else {
-                    b"\x1b[38;2;229;242;248m"
-                });
+                let [r, g, b] = self.colors.ink;
+                write!(out, "\x1b[38;2;{r};{g};{b}m")?;
                 changed = true;
             }
             if last_color == Some(color) {
@@ -177,7 +463,13 @@ impl Glow {
                 if i == 0 { &self.input } else { " " }
             )?;
         }
-        if changed {
+        if padded
+            && !changed
+            && let Some(row) = self.row
+        {
+            queue!(out, MoveTo(0, row))?;
+        }
+        if changed || padded {
             out.extend_from_slice(b"\x1b[0m");
         }
         Ok(())
@@ -200,8 +492,48 @@ fn blend(base: Rgb, tint: Rgb, t: f32) -> Rgb {
 mod tests {
     use super::*;
     #[test]
+    fn auto_only_animates_pixels_in_supported_panels() {
+        let mut glow = Glow::with_palette(Ui::default().motion, false);
+        glow.set_padding(Some([1, 3]));
+        assert_eq!(glow.effect(), Motion::Subtle);
+        glow.pixels = true;
+        assert_eq!(glow.effect(), Motion::Fine);
+        glow.set_padding(None);
+        assert_eq!(glow.effect(), Motion::Subtle);
+        glow.motion = Motion::Fine;
+        glow.pixels = false;
+        assert_eq!(glow.effect(), Motion::Fine);
+        glow.motion = Motion::Off;
+        glow.pixels = true;
+        glow.set_padding(Some([1, 3]));
+        assert_eq!(glow.effect(), Motion::Off);
+    }
+
+    #[test]
+    fn edge_preserves_labels_and_restores_cursor() -> io::Result<()> {
+        for motion in [Motion::Fine, Motion::Off, Motion::Subtle, Motion::Ambient] {
+            let mut glow = Glow::with_palette(motion, false);
+            glow.reset("git", 100, Some(20), false, true);
+            glow.header(Some((3, "   Command      Age")), &mut Vec::new())?;
+            let mut frame = Vec::new();
+            glow.paint_edge(&mut frame, glow.origin)?;
+            if motion == Motion::Off {
+                assert!(frame.is_empty());
+            } else {
+                let text = String::from_utf8_lossy(&frame);
+                assert!(
+                    text.contains("\x1b[4;1H") && text.contains("Command") && text.contains("Age")
+                );
+                assert!(text.contains("\x1b[48;2;"));
+                assert!(!text.contains("\x1b[4;38;") && !text.contains("\x1b[58:"));
+                assert!(text.ends_with("\x1b[21;1H"));
+            }
+        }
+        Ok(())
+    }
+    #[test]
     fn idle_frames_and_deadlines() -> io::Result<()> {
-        for motion in [Motion::Subtle, Motion::Off, Motion::Ambient] {
+        for motion in [Motion::Subtle, Motion::Off, Motion::Ambient, Motion::Fine] {
             let mut glow = Glow::with_palette(motion, false);
             glow.reset("Recursh > 界", 80, Some(0), false, true);
             let mut frame = Vec::new();
@@ -213,7 +545,10 @@ mod tests {
             glow.paint(&mut frame, now)?;
             assert_eq!(frame, [0u8; 0]);
             glow.paint(&mut frame, now + Duration::from_secs(1))?;
-            assert_eq!(glow.deadline().is_some(), motion == Motion::Ambient);
+            assert_eq!(
+                glow.deadline().is_some(),
+                matches!(motion, Motion::Ambient | Motion::Fine)
+            );
             if motion == Motion::Off {
                 assert_eq!(frame, [0u8; 0]);
             }
