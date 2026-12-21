@@ -49,12 +49,15 @@ for shell, argv, setup in [
         command("printf 'HOOK-%s:%s\\n' READY $RECURSH_SKIPPED", b"HOOK-READY:0")
         command(None)
         command("echo synthetic-shell")
+        command("echo synthe\x1br",b"synthetic-shell")
+        command(None)
         command("false")
         command("echo after")
         command("echo password=synthetic")
         command("printf 'CAPTURE-%s:%s\\n' DONE $RECURSH_SKIPPED", b"CAPTURE-DONE:")
         rows = subprocess.check_output([binary, "history", "--json"], env=env)
         history = {r["command"]: r for r in map(json.loads, rows.splitlines())}
+        assert "echo synthe" not in history, history
         assert "echo synthetic-shell" in history, history
         assert history["echo synthetic-shell"]["shell"] == shell
         if shell == "fish":

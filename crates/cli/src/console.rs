@@ -176,7 +176,15 @@ pub fn events(out: &mut impl Write, events: &[recursh_core::EventRef<'_>]) -> io
                 0 => "ok".into(),
                 code => format!("!{code}"),
             };
-            let cells = [age(e.start_us), display(e.host), result];
+            let cells = [
+                age(e.start_us),
+                if e.hostname().is_empty() {
+                    "unknown".into()
+                } else {
+                    display(e.hostname())
+                },
+                result,
+            ];
             for (size, cell) in sizes.iter_mut().zip(&cells) {
                 *size = (*size).max(cell.width());
             }

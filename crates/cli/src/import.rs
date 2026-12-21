@@ -36,8 +36,8 @@ struct Row {
     session: String,
     shell: Option<String>,
     timestamp: String,
-    duration_ns: i64,
-    exit: i32,
+    duration_ns: Option<i64>,
+    exit: Option<i32>,
     deleted_at: Option<String>,
     #[serde(skip)]
     start: i64,
@@ -57,14 +57,17 @@ fn rows(source: Source, text: &str) -> Result<Vec<Row>> {
         }
         let mut row = Row {
             command: line.into(),
-            exit: -1,
+
             ..Row::default()
         };
         match source {
             Source::Atuin => {
                 row = serde_json::from_str(line)
                     .map_err(|_| anyhow::anyhow!("expected atuin history list --style ndjson"))?;
-                if row.deleted_at.is_some() || row.exit < 0 || row.duration_ns < 0 {
+                if row.deleted_at.is_some()
+                    || row.exit.is_some_and(|exit| exit < 0)
+                    || row.duration_ns.is_some_and(|d| d < 0)
+                {
                     continue;
                 }
                 row.start = i64::try_from(
@@ -125,7 +128,7 @@ fn rows(source: Source, text: &str) -> Result<Vec<Row>> {
                     && t.bytes().all(|b| b.is_ascii_digit())
                 {
                     row.start = seconds(t)?;
-                    row.duration_ns = d.parse::<i64>()?.saturating_mul(1_000_000_000);
+                    row.duration_ns = Some(d.parse::<i64>()?.saturating_mul(1_000_000_000));
                     row.command = cmd.into();
                 }
                 while row.command.ends_with('\\') {
@@ -182,14 +185,18 @@ impl Options {
                 command: row.command,
                 logical: row.cwd,
                 physical: None,
+                user: None,
                 host: row.hostname,
                 session: row.session,
                 shell: row.shell.unwrap_or_else(|| name.into()),
                 version: String::new(),
                 executable: String::new(),
                 start_us: row.start,
-                duration_us: row.duration_ns.max(0).cast_unsigned() / 1000,
-                exit: row.exit,
+                duration_us: row
+                    .duration_ns
+                    .and_then(|ns| u64::try_from(ns).ok())
+                    .map(|ns| ns / 1000),
+                exit: row.exit.unwrap_or(-1),
             };
             if event.screen().is_err() {
                 screened += 1;

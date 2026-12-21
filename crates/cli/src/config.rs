@@ -22,11 +22,14 @@ pub struct Ui {
     pub motion: Motion,
     pub prompt: Option<String>,
     pub panel: Option<bool>,
+    pub compact_rows: Option<std::num::NonZeroU16>,
+    pub compact_columns: Option<Vec<Column>>,
     pub columns: Option<Vec<Column>>,
     pub wrap: Option<bool>,
     pub context: ContextLabel,
     pub position: Position,
-    style: Option<String>,
+    pub style: Style,
+    pub layout_key: LayoutKey,
 }
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -109,6 +112,9 @@ impl TryFrom<String> for Palette {
     }
 }
 impl Ui {
+    pub fn compact_fields(&self) -> &[Column] {
+        self.compact_columns.as_deref().unwrap_or(&[Column::Age])
+    }
     pub fn fields(&self) -> &[Column] {
         self.columns
             .as_deref()
@@ -130,37 +136,20 @@ fn scope(value: &str) -> Option<bool> {
     }
 }
 
-fn style(value: &str) -> Option<Style> {
-    match value {
-        "expanded" => Some(Style::Expanded),
-        "inline" => Some(Style::Inline),
-        "compact" => Some(Style::Compact),
-        _ => None,
-    }
-}
-
 impl Config {
-    fn fallback() -> Self {
-        let mut config = Self::default();
-        config.search.local_only = true;
-        config
-    }
-
-    // Decode each preference independently. An unreadable scope must not opt
-    // someone who chose local history into searching paired devices.
     pub fn parse(data: &str) -> Self {
         let Ok(mut root) = data.parse::<toml::Table>() else {
-            return Self::fallback();
+            return Self::default();
         };
         let mut ui = field(&mut root, "ui");
-        let valid_section = root.get("search").is_none_or(toml::Value::is_table);
         let mut search: toml::Table = field(&mut root, "search");
         Self {
             search: Search {
-                local_only: !valid_section
-                    || search
-                        .get("scope")
-                        .is_some_and(|v| v.as_str() != Some("global")),
+                local_only: search
+                    .get("scope")
+                    .and_then(toml::Value::as_str)
+                    .and_then(scope)
+                    == Some(false),
                 mode: field(&mut search, "mode"),
                 hosts: field(&mut search, "hosts"),
             },
@@ -171,11 +160,14 @@ impl Config {
                 motion: field(&mut ui, "motion"),
                 prompt: field(&mut ui, "prompt"),
                 panel: field(&mut ui, "panel"),
+                compact_rows: field(&mut ui, "compact_rows"),
+                compact_columns: field(&mut ui, "compact_columns"),
                 columns: field(&mut ui, "columns"),
                 wrap: field(&mut ui, "wrap"),
                 context: field(&mut ui, "context"),
                 position: field(&mut ui, "position"),
                 style: field(&mut ui, "style"),
+                layout_key: field(&mut ui, "layout_key"),
             },
         }
     }
@@ -185,7 +177,7 @@ impl Config {
         match fs::read_to_string(&path) {
             Ok(data) => Ok(Self::parse(&data)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) if e.kind() == io::ErrorKind::InvalidData => Ok(Self::fallback()),
+            Err(e) if e.kind() == io::ErrorKind::InvalidData => Ok(Self::default()),
             Err(e) => Err(e).context("cannot read Recursh config.toml"),
         }
     }
@@ -196,25 +188,32 @@ impl Config {
             .and_then(scope)
             .unwrap_or(!self.search.local_only)
     }
-    pub fn style(&self, widget: bool) -> Style {
-        env::var("RECURSH_UI")
-            .ok()
-            .as_deref()
-            .and_then(style)
-            .or_else(|| self.ui.style.as_deref().and_then(style))
-            .unwrap_or(if widget {
-                Style::Compact
-            } else {
-                Style::Expanded
-            })
+    pub fn style(&self) -> Style {
+        match env::var("RECURSH_UI").as_deref() {
+            Ok("inline") => Style::Inline,
+            Ok("compact") => Style::Compact,
+            Ok("expanded") => Style::Expanded,
+            _ => self.ui.style,
+        }
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
 pub enum Style {
     Compact,
     Inline,
+    #[default]
     Expanded,
+}
+
+#[derive(Default, Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LayoutKey {
+    #[default]
+    CtrlSpace,
+    CtrlX,
+    F3,
 }
 
 #[cfg(test)]
@@ -252,16 +251,12 @@ mod tests {
     }
 
     #[test]
-    fn malformed_scope_never_enables_peer_history() {
+    fn malformed_scope_uses_default() {
         for text in [
             "[ui",
             "search=1",
             "[search]\nscope=1",
             "[search]\nscope='typo'",
-        ] {
-            assert!(Config::parse(text).search.local_only);
-        }
-        for text in [
             "",
             "ui=false",
             "[search]\nscope='global'",

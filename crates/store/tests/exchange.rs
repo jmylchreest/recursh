@@ -47,9 +47,10 @@ impl Host {
             version: "5.9".into(),
             executable: "/bin/zsh".into(),
             physical: None,
+            user: None,
             logical: "/private".into(),
             start_us: 10,
-            duration_us: 123,
+            duration_us: Some(123),
             exit: 0,
         };
         self.store.append(&self.id, &self.key, &e).unwrap();
@@ -82,6 +83,14 @@ fn signed_pairing_and_repeatable_replication() {
     b.record("echo second-canary");
     for h in [&a, &b, &b, &a] {
         h.run(Operation::Sync).unwrap();
+    }
+    let mut live =
+        recursh_store::LiveHistory::new(&a.store, &a.id, &a.key, Some(a.dir.clone())).unwrap();
+    assert_eq!(live.history().len(), 3);
+    for _ in 0..3 {
+        b.run(Operation::Sync).unwrap();
+        live.refresh().unwrap();
+        assert_eq!(live.history().len(), 3);
     }
     assert_eq!(a.count(true), 3);
     assert_eq!(b.count(true), 2);
@@ -128,11 +137,7 @@ fn restore_keeps_fresh_identity_and_never_republishes() {
     c.run(Operation::Restore(kit.clone(), a.dir.clone()))
         .unwrap();
     assert_eq!(c.count(false), 1);
-    assert!(
-        !fs::read_to_string(&backup)
-            .unwrap()
-            .contains("recovery-canary")
-    );
+    assert!(!String::from_utf8_lossy(&fs::read(&backup).unwrap()).contains("recovery-canary"));
     a.run(Operation::Verify(kit.clone(), backup.clone()))
         .unwrap();
     b.run(Operation::Restore(kit.clone(), backup.clone()))
@@ -193,7 +198,10 @@ fn local_until_enrolled_then_automatic_and_revocable() {
     tick(&a);
     assert_eq!(c.count(true), 1);
     assert!(b.run(Operation::Revoke(c.pin())).is_err());
+    let mut live =
+        recursh_store::LiveHistory::new(&b.store, &b.id, &b.key, Some(b.dir.clone())).unwrap();
     a.run(Operation::Revoke(b.pin())).unwrap();
+    assert!(live.refresh().is_err());
     assert!(b.run(Operation::Sync).is_err());
     c.run(Operation::Sync).unwrap();
     assert_eq!(c.count(true), 1);
@@ -231,7 +239,12 @@ fn purge_preserves_cursor_and_rejects_replayed_history() {
     let old = fs::read(&path).unwrap();
     a.run(Operation::Purge(id.clone(), true)).unwrap();
     assert_eq!(b.count(true), 2);
+    let mut peer =
+        recursh_store::LiveHistory::new(&b.store, &b.id, &b.key, Some(b.dir.clone())).unwrap();
+    assert_eq!(peer.history().len(), 2);
     a.run(Operation::Purge(id, false)).unwrap();
+    peer.refresh().unwrap();
+    assert_eq!(peer.history().len(), 1);
     a.id = a.store.identity().unwrap();
     assert_eq!(a.count(false), 1);
     assert_eq!(b.count(true), 1);
@@ -350,4 +363,49 @@ fn local_visibility_and_recovery_honour_deletions() {
     assert_eq!(b.count(true), 0);
     c.run(Operation::Restore(kit, backup)).unwrap();
     assert_eq!(c.count(false), 0);
+}
+
+#[test]
+#[ignore = "large encrypted backup round trip"]
+fn large_backup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Host::new(tmp.path(), "a");
+    let b = Host::new(tmp.path(), "b");
+    let kit = tmp.path().join("kit");
+    let file = tmp.path().join("backup");
+    a.run(Operation::Create(kit.clone())).unwrap();
+    for _ in 0..70 {
+        a.record(&"a".repeat(512 * 1024));
+    }
+    a.run(Operation::Backup(file.clone())).unwrap();
+    assert!(file.metadata().unwrap().len() > 64 * 1024 * 1024);
+    b.run(Operation::Restore(kit, file)).unwrap();
+    assert_eq!(b.store.history(&b.id, &b.key).unwrap().len(), 70);
+}
+#[test]
+fn missing_chunk_and_truncation_do_not_publish() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Host::new(tmp.path(), "a");
+    let b = Host::new(tmp.path(), "b");
+    let kit = tmp.path().join("kit");
+    let file = tmp.path().join("backup");
+    a.run(Operation::Create(kit.clone())).unwrap();
+    a.record("echo command");
+    a.run(Operation::Backup(file.clone())).unwrap();
+    let bytes = fs::read(&file).unwrap();
+    let n = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    for bad in [
+        &bytes[..bytes.len() - 2],
+        &[&bytes[..8], &bytes[12 + n..]].concat()[..],
+    ] {
+        fs::write(&file, bad).unwrap();
+        assert!(
+            b.run(Operation::Restore(kit.clone(), file.clone()))
+                .is_err()
+        );
+        assert!(!tmp.path().join("b/restored").exists());
+    }
+    fs::write(&file, bytes).unwrap();
+    b.run(Operation::Restore(kit, file)).unwrap();
+    assert_eq!(b.count(false), 1);
 }

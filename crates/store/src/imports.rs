@@ -7,23 +7,45 @@ const MAX: u64 = 128 * 1024 * 1024;
 type Imported = BTreeMap<String, Option<Event>>;
 impl Store {
     fn imports(&self, key: &Key) -> Result<Imported> {
+        Self::decode_imports(key, &self.import_bytes()?)
+    }
+    pub(super) fn import_bytes(&self) -> Result<Vec<u8>> {
         if !self.0.join(FILE).try_exists()? {
-            return Ok(Imported::new());
+            return Ok(Vec::new());
         }
         let mut data = Vec::new();
         self.local_file(FILE, false)?
             .take(MAX + 1)
             .read_to_end(&mut data)?;
-        if data.len() as u64 > MAX {
+        if data.is_empty() || data.len() as u64 > MAX {
             return Err(Error::Invalid);
         }
-        serde_json::from_slice(&open(key, FILE.as_bytes(), &data)?).map_err(|_| Error::Invalid)
+        Ok(data)
+    }
+    pub(super) fn decode_imports(key: &Key, data: &[u8]) -> Result<Imported> {
+        if data.is_empty() {
+            return Ok(Imported::new());
+        }
+        let raw = open(key, FILE.as_bytes(), data)?;
+        if let Some(v2) = raw.strip_prefix(b"imports-v2\n") {
+            return serde_json::from_slice(v2).map_err(|_| Error::Invalid);
+        }
+        // Older native imports used zero for missing durations, including
+        // indistinguishable sub-second extended Zsh records.
+        let mut legacy: Imported = serde_json::from_slice(&raw).map_err(|_| Error::Invalid)?;
+        for e in legacy.values_mut().flatten() {
+            if e.exit == -1 && e.duration_us == Some(0) {
+                e.duration_us = None;
+            }
+        }
+        Ok(legacy)
     }
     pub(super) fn import_count(&self, key: &Key) -> Result<usize> {
         Ok(self.imports(key)?.into_values().flatten().count())
     }
     fn save_imports(&self, key: &Key, map: &Imported) -> Result<()> {
-        let bytes = Zeroizing::new(serde_json::to_vec(map).map_err(|_| Error::Invalid)?);
+        let mut bytes = Zeroizing::new(b"imports-v2\n".to_vec());
+        serde_json::to_writer(&mut *bytes, map).map_err(|_| Error::Invalid)?;
         if bytes.len() as u64 + 28 > MAX {
             return Err(Error::Exchange("import exceeds 128 MiB"));
         }
@@ -44,12 +66,22 @@ impl Store {
         self.validate(id)?;
         let mut map = self.imports(key)?;
         let before = map.len();
+        let mut enriched = false;
         for e in events {
             e.screen()?;
             if e.writer != id.writer() {
                 return Err(Error::Invalid);
             }
-            match map.get(&e.id) {
+            match map.get_mut(&e.id) {
+                Some(Some(old))
+                    if old.exit == -1 && old.duration_us.is_none() && e.duration_us == Some(0) =>
+                {
+                    old.duration_us = e.duration_us;
+                    if old != &e {
+                        return Err(Error::Invalid);
+                    }
+                    enriched = true;
+                }
                 Some(Some(old)) if old != &e => return Err(Error::Invalid),
                 Some(_) => {}
                 None => {
@@ -59,7 +91,7 @@ impl Store {
         }
         let added = map.len() - before;
         self.validate(id)?;
-        if !dry && added > 0 {
+        if !dry && (added > 0 || enriched) {
             self.save_imports(key, &map)?;
         }
         Ok(added)
@@ -81,6 +113,8 @@ impl Store {
         map.insert(event.into(), None);
         let mut next = id.clone();
         next.generation = next.generation.checked_add(1).ok_or(Error::Invalid)?;
+        let _guard = self.exclusive()?;
+        self.validate(id)?;
         self.save(&next)?;
         self.save_imports(key, &map)?;
         Ok("Purged one imported execution".into())

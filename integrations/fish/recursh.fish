@@ -25,7 +25,10 @@ function _recursh_post --on-event fish_postexec
         "$argv[1]" "$_recursh_pwd" "$_recursh_real" "$hostname" "$RECURSH_SESSION" \
         "$version" (status fish-path) "$started" "$ended" "$rc" |
         command $_recursh_bin __hook capture --shell fish 2>/dev/null
-    or set -g RECURSH_SKIPPED (math $RECURSH_SKIPPED + 1)
+    or begin
+        set -g RECURSH_LAST_SKIP $status
+        set -g RECURSH_SKIPPED (math $RECURSH_SKIPPED + 1)
+    end
 end
 
 function recursh-search
@@ -38,3 +41,15 @@ function recursh-search
     commandline -f repaint
 end
 bind \cr recursh-search
+
+function recursh-complete
+    set -q RECURSH_PRIVATE; and return
+    set -l prefix (commandline | string collect)
+    test -n "$prefix"; or return
+    set -l hit (builtin printf %s "$prefix" | command $_recursh_bin __hook suggest 2>/dev/null | string collect -N)
+    if test -n "$hit"
+        commandline -r -- "$hit"
+        commandline -C (string length -- "$hit")
+    end
+end
+bind \er recursh-complete

@@ -50,3 +50,13 @@ function global:Invoke-RecurshSearch {
     if ($hit) { [Microsoft.PowerShell.PSConsoleReadLine]::Replace(0,$line.Length,$hit) }
 }
 Set-PSReadLineKeyHandler -Chord Ctrl+r -ScriptBlock { Invoke-RecurshSearch }
+
+function global:Invoke-RecurshComplete {
+    if (Test-Path Env:RECURSH_PRIVATE) { return }
+    $line = ''; $cursor = 0
+    [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line,[ref]$cursor)
+    if (!$line) { return }
+    $hit = Invoke-RecurshHook suggest $line
+    if ($hit) { [Microsoft.PowerShell.PSConsoleReadLine]::Replace(0,$line.Length,$hit) }
+}
+Set-PSReadLineKeyHandler -Chord Alt+r -ScriptBlock { Invoke-RecurshComplete }

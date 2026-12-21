@@ -12,9 +12,10 @@ fn row(writer: &str, id: &str, start_us: i64, exit: i32) -> Event {
         version: "5.9".into(),
         executable: "/bin/zsh".into(),
         physical: None,
+        user: None,
         logical: "/repo".into(),
         start_us,
-        duration_us: 123,
+        duration_us: Some(123),
         exit,
     }
 }
@@ -127,13 +128,15 @@ fn result_limit_does_not_bound_history_or_live_updates() {
 #[test]
 fn packed_rows_preserve_metadata_and_live_identity() {
     let mut a = row("laptop", "0", -1, -1);
+    a.user = Some("alex".into());
     a.physical = Some("/repo/界".into());
     a.logical = "/linked".into();
-    a.duration_us = u64::MAX;
+    a.duration_us = Some(u64::MAX);
     a.command = "echo 🌌\n世界".into();
     let mut b = row("laptop", "1", 1, 0);
     b.command = a.command.clone();
     b.host = String::new();
+    b.duration_us = None;
     let mut c = row("laptop", "2", 2, 1);
     c.physical = Some(String::new());
     let events = [a, b, c];

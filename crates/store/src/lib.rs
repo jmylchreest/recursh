@@ -31,7 +31,7 @@ pub enum Error {
     Invalid,
     #[error("installation or lock state changed")]
     Changed,
-    #[error("journal busy")]
+    #[error("journal busy, writer lock unavailable")]
     Busy,
     #[error("secure randomness unavailable")]
     Random,
@@ -176,13 +176,16 @@ impl Store {
         Ok(bytes)
     }
     fn exclusive(&self) -> Result<File> {
+        self.lock_for(Duration::from_secs(5))
+    }
+    fn lock_for(&self, budget: Duration) -> Result<File> {
         let file = self.local_file("lock", true)?;
         let start = Instant::now();
         loop {
             match file.try_lock() {
                 Ok(()) => return Ok(file),
                 Err(fs::TryLockError::Error(e)) => return Err(e.into()),
-                Err(_) if start.elapsed() >= Duration::from_secs(5) => return Err(Error::Busy),
+                Err(_) if start.elapsed() >= budget => return Err(Error::Busy),
                 Err(_) => thread::sleep(Duration::from_millis(
                     2 + start.elapsed().as_millis().min(12).try_into().unwrap_or(12),
                 )),
@@ -343,7 +346,7 @@ impl Store {
         }
         event.screen()?;
         let raw = Zeroizing::new(serde_json::to_vec(event).map_err(|_| Error::Invalid)?);
-        let _guard = self.exclusive()?;
+        let _guard = self.lock_for(Duration::from_millis(650))?;
         self.validate(id)?;
         let offset = self.end(key)?;
         let frame = seal(key, &offset.to_le_bytes(), &raw)?;
@@ -435,6 +438,7 @@ pub struct LiveHistory<'a> {
     key: &'a Key,
     dir: Option<PathBuf>,
     cache: Option<PathBuf>,
+    shared: exchange::SharedView,
     revision: Revision,
     history: History,
 }
@@ -465,6 +469,7 @@ impl<'a> LiveHistory<'a> {
             id,
             key,
             dir,
+            shared: exchange::SharedView::default(),
             revision: Revision::default(),
             history: History::default(),
         };
@@ -506,6 +511,12 @@ impl<'a> LiveHistory<'a> {
             restored,
         })
     }
+    /// A local append cannot withdraw a displayed result. A peer update can.
+    /// # Errors
+    /// Discard open dialogs if the installation changed or cannot be checked.
+    pub fn dialog_stale(&self) -> Result<bool> {
+        Ok(self.revision()?.stamp != self.revision.stamp)
+    }
     /// Check for changes without invalidating borrowed search results.
     /// # Errors
     /// As with refresh, discard the view if validation fails.
@@ -521,17 +532,31 @@ impl<'a> LiveHistory<'a> {
             return Ok(false);
         }
         let end = next.end;
-        let rebuild = next.imported != self.revision.imported
-            || next.stamp != self.revision.stamp
-            || next.restored != self.revision.restored;
+        let mut rebuild =
+            next.imported != self.revision.imported || next.restored != self.revision.restored;
         if rebuild {
             self.history = History::default();
+            self.shared = exchange::SharedView::default();
+        }
+        if let Some(dir) = &self.dir
+            && (rebuild || next.stamp != self.revision.stamp)
+        {
+            rebuild |= self
+                .store
+                .session(self.id, self.key, dir)?
+                .include(&mut self.history, &mut self.shared)?;
+        }
+        if rebuild {
             self.revision.end = 0;
             self.store.restored(self.key, &mut self.history)?;
-            self.store.imported(self.key, &mut self.history)?;
-            if let Some(dir) = &self.dir {
-                self.store
-                    .include_shared(self.id, self.key, dir, &mut self.history)?;
+            // Overlapping restored or shared records need per-event identity checks.
+            if let Some(root) = &self.cache
+                && self.history.is_empty()
+                && next.imported.is_some()
+            {
+                self.history = self.store.cached_imports(self.id, self.key, root)?;
+            } else {
+                self.store.imported(self.key, &mut self.history)?;
             }
         }
         if self.revision.end == 0

@@ -25,8 +25,9 @@ pub struct Sample<'a> {
     pub shell: &'a str,
     pub command: &'a str,
     pub host: &'a str,
+    pub user: Option<&'a str>,
     pub start: time::OffsetDateTime,
-    pub duration_us: u64,
+    pub duration_us: Option<u64>,
     pub exit: i32,
 }
 
@@ -72,8 +73,9 @@ pub fn generate<'a>(mut consume: impl FnMut(Sample<'a>) -> Result<()>) -> Result
                 shell: ["zsh", "bash", "fish"][host],
                 command: COMMANDS[index],
                 host: HOSTS[host],
+                user: None,
                 start: ts,
-                duration_us: u64::from(ms) * 1000,
+                duration_us: Some(u64::from(ms) * 1000),
                 exit,
             })?;
         }
@@ -90,7 +92,8 @@ impl<'a> Sample<'a> {
             cwd: event.logical,
             shell: event.shell,
             command: event.command,
-            host: event.host,
+            host: event.hostname(),
+            user: event.username(),
             start: time::OffsetDateTime::from_unix_timestamp_nanos(
                 i128::from(event.start_us) * 1000,
             )?,
@@ -110,15 +113,18 @@ impl<'a> Sample<'a> {
         );
         let duration = self
             .duration_us
-            .checked_mul(1000)
-            .ok_or_else(|| anyhow::anyhow!("duration outside NDJSON range"))?;
+            .map(|us| {
+                us.checked_mul(1000)
+                    .ok_or_else(|| anyhow::anyhow!("duration outside NDJSON range"))
+            })
+            .transpose()?;
         let id = self.writer.map_or_else(
             || self.id.clone(),
             |writer| Cow::Owned(format!("{writer}:{}", self.id)),
         );
         let row = serde_json::json!({
             "id":id,"timestamp":stamp,"duration_ns":duration,"exit":self.exit,
-            "command":self.command,"cwd":self.cwd,"hostname":self.host,"session":self.session,"shell":self.shell
+            "command":self.command,"cwd":self.cwd,"hostname":self.user.map_or_else(||self.host.to_owned(),|user|format!("{}:{user}",self.host)),"session":self.session,"shell":self.shell
         });
         writeln!(out, "{row}")?;
         Ok(())

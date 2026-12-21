@@ -13,6 +13,7 @@ import sys
 import tempfile
 import termios
 import time
+import shlex
 
 
 def navigation(root, cli, send, expect):
@@ -30,7 +31,7 @@ def navigation(root, cli, send, expect):
     assert f"Imported {size + 1}".encode() in cli("import", "atuin", path)
     best = cli("search", "--mode", "fuzzy", "--json", "--limit", "1", "ben")
     assert json.loads(best)["command"] == "ben"
-    send("bench-\x12\t")
+    send("bench-\x12")
     expect("/row-00000")
     edits = []
     for _ in range(10):
@@ -67,13 +68,13 @@ def navigation(root, cli, send, expect):
     expect("/row-00040")
     send(down * 70 + up * 7 + "\r")
     expect("READY> echo bench-00007")
-    send("\x03")
+    send("\x15\r")
     expect("READY> ")
 
 
 def exercise(root):
     binary = Path(sys.argv[1]).resolve()
-    env = dict(HOME=root, XDG_STATE_HOME=root, TERM="xterm", SSH_TTY="synthetic",
+    env = dict(HOME=root, USER="alex", XDG_STATE_HOME=root, TERM="xterm", SSH_TTY="synthetic",
                PATH=f"{binary.parent}:/usr/bin:/bin", PS1="READY> ")
     pid, fd = pty.fork()
     if pid == 0:
@@ -118,6 +119,10 @@ def exercise(root):
             navigation(root, cli, send, expect)
             return
         command("echo synthetic-needle")
+        send("echo synthe\x1br")
+        expect("tic-needle")
+        send("\x15\r")
+        expect("READY> ")
         command("false")
         assert b"status=1" in command('echo status=$?')
         command(" echo omitted")
@@ -136,19 +141,23 @@ def exercise(root):
         assert not any("omitted" in s or "canary" in s for s in by_command)
         assert len(cli("search", "--success", "needle echo").splitlines()) == 1
         assert b"synthetic-needle" in cli("stats", "top")
+        config = Path(root) / ".config/recursh/config.toml"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        assert by_command["false"]["user"] == "alex"
+        assert cli("search", "--user", "alex", "needle")
         send("\x12")
-        expect("):")
-        send("needle\t")
         expect("\x1b[?1049h")
         expect("F2 Setup")
+        send("needle")
         send("\x04")
         expect("   repeats")
-        send("\t")
+        send("\x00")
         expect("\x1b[?1049l")
         expect("): needle")
+        config.write_text('[ui]\nstyle="compact"\n')
         send("\r")
         expect("READY> echo synthetic-needle")
-        send("\x03")
+        send("\x15\r")
         expect("READY> ")
         assert cli("history", "--json").count(b"synthetic-needle") == 1
         send("\x12")
@@ -164,7 +173,20 @@ def exercise(root):
         send("\x1b")
         expect("READY> ")
         # Right hands the selection to ZLE. Edits land at the end without running it.
-        send("needle\x12\t")
+        send("needle\x12")
+        expect("): needle")
+        send("\x1bOQ")
+        assert b"\x1b[?1049h" not in expect("Picker settings")
+        expect("Result columns")
+        expect("Host")
+        expect("Space change")
+        send("\x07")
+        expect("): needle")
+        send("\t")
+        assert b"\x1b[?1049h" not in expect("): echo synthetic-needle")
+        send("\x1b[Z")
+        assert b"\x1b[?1049h" not in expect("): echo synthetic-needle")
+        send("\x1b[Z")
         expect("F2 Setup")
         send("\x1b[C")
         expect("READY> echo synthetic-needle")
@@ -182,7 +204,44 @@ def exercise(root):
             subprocess.run([binary, "__hook", "capture"], env=env,
                            input="\0".join(fields).encode(), check=True)
 
+        for i in range(7):
+            capture(f"echo short-probe-{i}")
+        for options, count, key in [("", 5, "A"), ('compact_rows=2\ncompact_columns=[]\nposition="below"\n', 2, "B")]:
+            config.write_text('[ui]\nstyle="compact"\ntheme="plain"\n' + options)
+            send("short-probe\x12")
+            frame = expect("): short-probe")
+            assert frame.count(b"echo short-probe-") == count, frame
+            assert b"> echo short-probe-6" in frame and b"\x1b[?1049h" not in frame
+            send(("\x1b[" + key) * 6)
+            expect("> echo short-probe-0")
+            send("\x07")
+            expect("READY> ")
+            send("\x15\r")
+            expect("READY> ")
+        config.write_text('[ui]\nstyle="compact"\n')
+        capture("paru -S opencode-bin")
+        if "--autosuggest" in sys.argv:
+            plugin = Path(sys.argv[sys.argv.index("--autosuggest") + 1]).resolve()
+            command(f"source {shlex.quote(str(plugin))}")
+            send("paru -S op")
+            expect("encode-bin")
+            send("\x1b[C")
+            send("\x15\r")
+            expect("READY> ")
+            print("Zsh inline suggestion passed")
+            return
         capture("git status")
+        assert b"git status" in cli("search","git","--duration","0")
+        capture("echo frequent-one")
+        capture("echo frequent-one")
+        capture("echo frequent-two")
+        def suggest(prefix):
+            return subprocess.check_output([binary,"__hook","suggest"],env=env,input=prefix.encode())
+        assert suggest("paru -S op") == b"paru -S opencode-bin"
+        assert suggest("echo frequent-") == b"echo frequent-one"
+        assert not suggest(" echo frequent-")
+        assert not suggest("")
+        assert not suggest("echo 'lineone")
         capture("Git Status")
         capture("git submodule status")
         capture("git s-t-a")
@@ -201,13 +260,13 @@ def exercise(root):
         expect("[global smart]")
         send("\x06\x1b[C")
         expect("READY> git status")
-        send("\x03")
+        send("\x15\r")
         expect("READY> ")
 
         capture("echo age-probe")
         assert search("duration:<100 exit:0..2 since:1h age-probe") == ["echo age-probe"]
         assert not search("duration:>=100 age-probe")
-        send("age-probe since:3s \x12\t")
+        send("age-probe since:3s \x12\x00")
         expect("F2 Setup")
         expect("No matching commands")
         send("\x07")
@@ -219,7 +278,7 @@ def exercise(root):
         capture(long_command)
         send("wrap-check\x12")
         expect("): wrap-check")
-        send("\t")
+        send("\x1bOR")
         expect("     --last-argument")
         send("?")
         expect("Command details")
@@ -244,11 +303,19 @@ def exercise(root):
         capture("echo host-probe", "cedar")
         capture("echo host-probe", "amber")
         capture("echo host-probe", "luna")
+        assert len(search("--all", "user:alex host-probe")) == 4
+        assert not search("user:sam host-probe")
         for args in [("--host", "amber", "--host", "cedar", "host-probe"),
                      ("@amber @cedar host-probe",)]:
             hosts = [json.loads(row)["host"] for row in cli("search", "--json", "--all", *args).splitlines()]
             assert hosts == ["amber", "cedar"], hosts
         send("host-probe \x12")
+        expect("): host-probe ")
+        send("$us\x1b[C")
+        expect("Tab user:alex")
+        send("\t")
+        expect("): host-probe user:alex ")
+        send("\x17")
         expect("): host-probe ")
         send("@loc")
         expect("Tab @local")
@@ -256,7 +323,7 @@ def exercise(root):
         expect(f"[local] ({socket.gethostname()[:12]}): host-probe")
         send("@glo\t")
         expect("[global] (luna): host-probe")
-        send("\t")
+        send("\x1bOR")
         expect("F2 Setup")
         send("$")
         expect("Age or date range")
@@ -270,6 +337,12 @@ def exercise(root):
         send("\x15\r")
         expect("READY> ")
         send("host-probe \x12")
+        expect("): host-probe ")
+        send("$us\x1b[C")
+        expect("Tab user:alex")
+        send("\t")
+        expect("): host-probe user:alex ")
+        send("\x17")
         expect("): host-probe ")
         send("\x01abc")
         expect("): abchost-probe ")
@@ -288,7 +361,7 @@ def exercise(root):
         expect("Tab @cedar")
         send("\t")
         expect("): host-probe @amber @cedar ")
-        send("\t")
+        send("\x00")
         header = expect("Hostname")
         assert b"Command" in header and b"Age" in header and b"Duration" in header
         expect("F2 Setup")
@@ -308,7 +381,7 @@ def exercise(root):
         expect("[x] Host  @cedar")
         send("\r")
         expect("@amber, cedar: host-probe")
-        send("\t\x04")
+        send("\x1bOR\x04")
         expect("   repeats")
         send("\x07")
         expect("READY> host-probe")
@@ -321,12 +394,12 @@ def exercise(root):
         expect("echo \x1b[4mfreshmarker\x1b[24m-one")
         capture("echo freshmarker-two")
         expect("echo \x1b[4mfreshmarker\x1b[24m-one")
-        send("\t")
+        send("\x1bOR")
         expect("echo \x1b[4mfreshmarker\x1b[24m-two")
         expect("echo \x1b[4mfreshmarker\x1b[24m-one")
         send("\r")
         expect("READY> echo freshmarker-one")
-        send("\x03")
+        send("\x15\r")
         expect("READY> ")
         # Scope selection preserves the query and never inserts the scope into ZLE.
         send("freshmarker\x12")
@@ -338,9 +411,9 @@ def exercise(root):
         expect("@other: freshmarker")
         send("\x15synthetic-needle")
         expect("@other: synthetic-needle")
-        send("\t")
+        send("\x1bOR")
         expect("No matching commands")
-        send("\t\x15freshmarker")
+        send("\x1bOR\x15freshmarker")
         expect("@other: freshmarker")
         send("\x0fno-such-host")
         expect("No matching scopes")
@@ -352,36 +425,39 @@ def exercise(root):
         expect("[global] (other): freshmarker")
         send("\r")
         expect("READY> echo freshmarker-two")
-        send("\x03")
+        send("\x15\r")
         expect("READY> ")
         assert b"bindkey " not in cli("init", "zsh", "--no-bind")
         assert cli("history", "--json") == cli("search", "--all", "--json")
-        config = Path(root) / ".config/recursh/config.toml"
-        config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text("[ui\n")
         assert b"freshmarker" in cli("search", "freshmarker")
         send("\x12")
-        expect("[local]")
+        expect("F2 Setup")
         send("\x07")
         expect("READY> ")
         assert config.read_text() == "[ui\n"
         config.write_text('[search]\nhosts=["amber","cedar"]\nmode="unknown"\n[ui]\nstyle="bad"\nfuture=true\n')
         send("host-probe\x12")
-        expect("@amber, cedar: host-probe")
+        expect("\x1b[?1049h")
+        expect("@amber, cedar")
         send("\x07")
         expect("READY> host-probe")
         send("\x15\r")
         expect("READY> ")
-        config.write_text('[ui]\nstyle="inline"\nposition="below"\nprompt="find> "\ncontext="host-age"\n')
+        config.write_text('[ui]\nstyle="inline"\nlayout_key="ctrl-x"\nposition="below"\nprompt="find> "\ncontext="host-age"\n')
         send("freshmarker\x12")
+        expect("[global] find> freshmarker")
+        send("\x1bOQ")
+        assert b"\x1b[?1049h" not in expect("Picker settings")
+        send("\x07")
         expect("[global] find> freshmarker")
         expect("echo \x1b[4mfreshmarker\x1b[24m-two")
         expect("other")
-        send("\t\x1b[B")
+        send("\x18\x1b[B")
         expect("> echo \x1b[4mfreshmarker\x1b[24m-one")
         send("\x07")
         expect("READY> freshmarker")
-        send("\x03")
+        send("\x15\r")
         expect("READY> ")
         config.write_text('[search]\nscope="local"\n[ui]\nstyle="expanded"\n')
         send("\x12")
@@ -397,7 +473,7 @@ def exercise(root):
             "zsh": ": 1700000000:2;echo imported-zsh",
             "bash": "#1700000001\necho imported-bash",
             "fish": "- cmd: echo imported-fish\n  when: 1700000002",
-            "atuin": json.dumps(dict(id="test", command="echo imported-atuin",
+            "atuin": json.dumps(dict(id="test", command="echo imported-atuin", hostname="desk:alex",
                     exit=0, timestamp="2023-11-14T22:13:23Z", duration_ns=1000))
         }.items():
             path = Path(root) / ("export-" + source)
@@ -405,7 +481,14 @@ def exercise(root):
             assert b"Would import 1" in cli("import", source, path, "--dry-run")
             assert b"Imported 1" in cli("import", source, path)
             assert b"1 duplicates" in cli("import", source, path)
+        assert search("user:alex imported-") == ["echo imported-atuin"]
+        assert search("@desk $user:alex imported-") == ["echo imported-atuin"]
+        assert not search("@desk user:sam imported-")
         assert len(cli("search", "imported-").splitlines()) == 4
+        assert b"imported-atuin" in cli("search", "imported-", "--duration", "<100")
+        assert b"imported-bash" not in cli("search", "imported-", "--duration", "<100")
+        assert b"imported-zsh" in cli("search", "imported-", "--duration", "2s")
+        assert b"imported-fish" not in cli("search", "imported-", "--exit", "<1")
         assert json.loads(cli("status", "--json"))["local"]["imported"] == 4
         assert b"4 imported" in cli("status")
         demo = Path(root) / "demo.ndjson"
@@ -423,6 +506,39 @@ def exercise(root):
         assert b"\x1b[48;2;" not in command("recursh recap --demo")
         config.write_text('[ui]\nstyle="expanded"\n')
         command("export COLORTERM=truecolor")
+        for style in ("inline", "compact"):
+            config.write_text(f'[ui]\nstyle="{style}"\nmotion="off"\n')
+            capture("echo older-quiet")
+            capture("echo quiet-probe")
+            send("\x12")
+            frame = expect("\x1b[?25h")
+            assert b"(recursh): " in frame and b"quiet-probe" not in frame
+            assert b"No matching commands" not in frame
+            send("\t\x1b[C\r\x12")
+            if style == "inline":
+                line = "[global] (other): echo quiet-probe"
+                expect(line)
+                expect(f"\x1b[{len(line)+1}G\x1b[?25h")
+                send("\x12")
+                expect("): echo older-quiet")
+                send("\x13")
+                expect("): echo quiet-probe")
+                send("\x1b[D!")
+                expect("): echo quiet-prob!e")
+                send("\x05\x15")
+                expect("(recursh): ")
+            else:
+                expect("echo quiet-probe")
+            send("echo quiet-")
+            if style == "inline":
+                expect("echo quiet-\x1b[2mprobe\x1b[22m")
+                assert expect("\x1b[0m") == b" " * (99 - len("[global] (other): echo quiet-probe"))
+            else:
+                expect("): echo quiet-")
+            send("\x15")
+            expect("(recursh): ")
+            send("\x07")
+            expect("READY> ")
         config.write_text('[ui]\nstyle="expanded"\nmotion="ambient"\ncolumns=["duration","exit","host","age"]\n')
         send("\x12")
         header = expect("Hostname")
@@ -463,21 +579,31 @@ def exercise(root):
         expect("› ")
         send("needle")
         expect("› needle")
-        send("\t")
+        send("\x1bOR")
         expect("\x1b[?1049l")
         expect("\x1b[48;2;")
         send("\r")
         expect("READY> echo synthetic-needle")
-        send("\x03")
+        send("\x15\r")
         expect("READY> ")
-        config.write_text('[search]\nmode="smart"\n[ui]\ntheme="plain"\n')
+        config.write_text('[search]\nmode="smart"\n[ui]\nstyle="compact"\ntheme="plain"\n')
         send("needle\x12")
         frame = expect("[global smart]")
         assert b"echo synthetic-needle" in frame
         assert b"\x1b[48;2;" not in frame and b"\x1b[4m" not in frame
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 6, 34, 0, 0))
+        expect("[global smart]")
+        send("\x1bOQ")
+        panel = expect("> Theme")
+        assert b"Picker settings" in panel and b"\x1b[?1049h" not in panel
+        send("\x1b[B" * 6)
+        expect("> Initial layout")
+        send("\r")
+        expect("echo synthetic-needle")
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
         send("\x07")
         expect("READY> needle")
-        send("\x03")
+        send("\x15\r")
         expect("READY> ")
         config.write_text('[ui]\nstyle="expanded"\n')
         command("export NO_COLOR=1")
@@ -495,6 +621,40 @@ def exercise(root):
         send("q")
         expect("\x1b[?1049l")
         expect("READY> ")
+        for key, label in [("?", "Command details"), ("\x1bOQ", "Picker settings")]:
+            for op in ["purge", "lock"]:
+                command("echo modal-check")
+                item = json.loads(cli("search", "--json", "--limit", "1", "modal-check"))
+                send("modal-check\x12")
+                expect("F2 Setup")
+                send(key)
+                expect(label)
+                if op == "purge":
+                    cli("purge", "--event", item["id"])
+                else:
+                    cli("lock")
+                expect("\x1b[?1049l")
+                expect("Recursh unavailable")
+                send("\x15\r")
+                expect("READY> ")
+                if op == "lock":
+                    send("recursh unlock\r")
+                    expect("Passphrase:")
+                    send("synthetic testing only\r")
+                    expect("READY> ")
+        plugin = Path("/usr/share/zsh/plugins/zsh-autosuggestions/zsh-autosuggestions.zsh")
+        if plugin.exists():
+            command("source " + str(plugin))
+            assert b"STRATEGY-recursh" in command("printf 'STRATEGY-%s\\n' $ZSH_AUTOSUGGEST_STRATEGY[1]")
+            command("ZSH_AUTOSUGGEST_STRATEGY=(recursh)")
+            # Only Recursh has these rows. ZLE has never seen the full commands.
+            capture("paru -Syyu")
+            capture("paru -Syyu")
+            capture("paru -Q")
+            send("par")
+            expect("u -Syyu")
+            send("\x15\r")
+            expect("READY> ")
         command("recursh lock")
         assert b"locked" in cli("status") and b"unlocked" not in cli("status")
         command("echo while-locked")

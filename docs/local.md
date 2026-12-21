@@ -2,6 +2,18 @@
 
 Start with the [setup instructions](../README.md#try-it). To keep your current Ctrl-R binding, add `--no-bind` to the init command. In Zsh, use `eval "$(recursh init zsh --no-bind)"`.
 
+## Shell suggestions
+
+Type `par` and Recursh can suggest `paru -Syyu` if you have used it before. Accept an inline suggestion with Right Arrow at the end of the line. Alt-R fills the line directly. You can edit it before pressing Enter. Tab keeps its normal shell behaviour.
+
+- Zsh uses `zsh-autosuggestions`. Recursh puts its strategy first and keeps the other strategies as fallbacks.
+- Bash uses ble.sh 0.4 or later for inline suggestions. Load it before `recursh init bash`.
+- Fish keeps its native inline suggestions. Alt-R uses Recursh in Fish, Bash, Zsh and the optional PowerShell integration.
+
+Recursh matches the input as a literal prefix, including case. Each execution adds weight, with more weight for recent uses. The latest execution breaks ties. Failed commands, multiline commands and leading spaces are excluded. Scope and host preferences apply. Suggestions use a short-lived process and can time out on large histories.
+
+Set `RECURSH_AUTOSUGGEST=0` before initialisation to skip automatic plugin registration. Use `--no-bind` to leave key bindings alone. Your shell and other plugins can still suggest commands from their own history.
+
 ## Search
 
 ```sh
@@ -12,7 +24,7 @@ recursh history --limit 5 --json
 recursh stats top --local
 ```
 
-Ctrl-R searches the full history in scope and shows up to 10,000 matches. Each edit searches that history again, so narrowing the query can surface older commands. The standalone picker and `recursh search` default to 20 results. Use `recursh search --limit 100` to see more.
+Ctrl-R searches the full history in scope and shows up to 10,000 matches. Extending a fuzzy query skips earlier text mismatches. Older commands can still surface as you narrow the query. The standalone picker and `recursh search` default to 20 results. Use `recursh search --limit 100` to see more.
 
 The picker starts in fuzzy mode. Press Ctrl-F to switch modes without losing the query.
 
@@ -40,7 +52,7 @@ Use these keys to edit the search query. The picker keeps the cursor shape and b
 
 Words are separated by whitespace. The Ctrl-O filter also supports Ctrl-W, Alt-Backspace, Ctrl-H and Ctrl-U. Ctrl-F cycles matching modes. Press Ctrl-R again for the next match or Ctrl-S for the previous one. Ctrl-P moves up and Ctrl-N moves down. Ctrl-D toggles repeats. Escape, Ctrl-C and Ctrl-G cancel.
 
-At the start of a word, type `@` for hosts and scope or `$` for other filters. Type a few letters to narrow the menu. Use Up and Down to choose, Enter or Tab to accept and Escape to dismiss. Accepting a suggestion keeps the picker open.
+At the start of a word, type `@` for hosts and scope or `$` for other filters. Type a few letters to narrow the menu. Use Up and Down to choose, Enter, Right or Tab to accept and Escape to dismiss. Accepting a suggestion keeps the picker open.
 
 - Choose `@local` or `@global` to switch scope. These menu actions leave the search text intact. Choosing a hostname inserts `@hostname`. A host named `local` or `global` has a separate Hostname entry.
 - Type `$du` and press Tab to insert `duration:`. Choose an example or type your own value. Try `$since`, `$exit`, `$cwd`, `$project` or `$exclude` for the other filters. Directory suggestions use recorded paths without whitespace.
@@ -67,6 +79,8 @@ recursh search 'cargo @laptop since:7d !clean'
 recursh search 'exit:1 project:recursh'
 recursh search --literal '!push'
 ```
+
+Use `$user:alex` or `user:alex` to match an exact username across hosts in the current scope. Type `$us` and press Tab to complete a username. Combine `@desk` with `user:alex` to narrow the search. The CLI also accepts `--user alex`. New captures use `USER`, `LOGNAME` or `USERNAME` from the shell environment. Atuin imports recognise `host:user`. Entries without a username stay out of user searches.
 
 Inline `@name` matches a recorded hostname. Use `@atlas @luna git` or `recursh search --host atlas --host luna git` to include either host. Inline filters can narrow a command-line host selection. Use `--device` for a local alias or fingerprint prefix. `--project` uses the current repository's registered worktree paths. Inline `project:name` matches a directory component. `cwd:/path` matches one directory. Prefix a reserved token with a backslash to treat it literally. Time units are us, ms, s, m, h, d and w. Exit code -1 denotes unknown status for native history imports. Unknown times use 0.
 
@@ -95,7 +109,10 @@ mode = "fuzzy" # picker only, fuzzy, literal or smart
 # hosts = ["atlas", "luna"] # initial picker filter, all hosts by default
 
 [ui]
-style = "compact" # compact, inline or expanded
+style = "expanded" # expanded, compact or inline
+compact_rows = 5 # maximum visible matches
+compact_columns = ["age"] # same choices as columns
+layout_key = "ctrl-space" # ctrl-space, ctrl-x or f3. F3 always works.
 position = "above" # above or below
 # prompt = "({host}): " # optional fixed prefix
 panel = true # padded input in expanded Aurora
@@ -108,13 +125,15 @@ palette = "auto" # auto, ocean, plum, ember or light
 motion = "auto" # auto, off, subtle, ambient or fine
 ```
 
-Recursh ignores unknown settings and falls back per key when a value is invalid. An invalid scope, malformed search section or unreadable TOML syntax limits searches to local history unless you explicitly override the scope. A missing file uses the usual global default. F2 preserves unknown keys and refuses to overwrite malformed TOML.
+Recursh ignores unknown settings and falls back per key when a value is invalid. An invalid scope or malformed file uses the usual global default. Set `RECURSH_SCOPE=local` to enforce local searches independently of the file. F2 preserves unknown keys and refuses to overwrite malformed TOML.
 
-Global search includes eligible peers after pairing. Use `--local` or `--shared` for one command. Flags override `RECURSH_SCOPE`, which overrides the file. Set `RECURSH_UI` to override the initial picker style. Without a preference the widget starts compact and the standalone picker starts expanded.
+Global search includes eligible peers after pairing. Use `--local` or `--shared` for one command. Flags override `RECURSH_SCOPE`, which overrides the file. Set `RECURSH_UI` to override the initial picker style. Both Ctrl-R and standalone search open the full list by default. F2 saves your initial layout. Ctrl-Space or F3 toggles the full list. Shift-Tab cycles through expanded, compact and inline. These shortcuts leave the saved layout unchanged.
 
-Compact shows one match above the query. Tab expands the list with the first match closest to the prompt. Set `position = "below"` to put the prompt first. Use `style = "inline"` for a single line.
+Inline and compact start with an empty prompt when the shell line is blank. Type to search, or press Ctrl-R again or an arrow key to see the newest command. In inline mode, navigating history places the cursor at the end of the recalled command. Ctrl-R and Ctrl-S keep cycling through the original matches until you edit. Compact shows up to five matches with their ages. Use the arrows to scroll through all results. Set `compact_columns = []` for commands alone. F2's column choices apply to the expanded list.
 
-Press F2 to adjust the picker. Move with Up and Down, then use Space or Left and Right to change a setting. The picker previews changes behind the menu. Press Enter to apply and save them in `config.toml` or Escape to restore the previous settings. Terminal and Plain use a text menu with the same controls. The interactive picker needs cursor positioning and keyboard events.
+Both lists put the first match closest to the prompt. Set `position = "below"` to put the prompt first. Use `style = "inline"` for a single line.
+
+Press F2 to adjust the picker. Move with Up and Down, then use Space or Left and Right to change a setting. The expanded list previews changes behind the menu. Press Enter to apply and save them in `config.toml` or Escape to restore the previous settings. Terminal and Plain use a text menu with the same controls. The interactive picker needs cursor positioning and keyboard events.
 
 ### Custom palettes
 
@@ -136,13 +155,17 @@ Use up to 48 ASCII letters, digits, underscores or hyphens for the filename stem
 
 Age updates while you browse. Auto shows seconds, minutes, hours or days, then switches to a UTC date after a week. Relative keeps counting days. Seconds shows the full age in seconds, such as `500s`. ISO shows the start time in UTC, such as `2026-01-03T12:15Z`.
 
+Tab fills the query with the selected command and keeps the picker open. Right moves through the query and returns the selection to the shell at the end. When a filter menu is open, Tab, Right or Enter accepts its highlighted item. In inline mode a matching prefix shows the remaining text dimmed on styled terminals.
+
+F2 shows all settings next to compact and inline prompts, scrolling only when the terminal is too short. The full list uses a centred dialog. Both work without colour on terminals that support cursor movement. Press Enter to save or Escape to cancel. The initial layout takes effect on the next search.
+
 On true-colour terminals the expanded Aurora picker puts the query in a padded panel. It wraps as you type and keeps the end visible. The expanded table shows duration, age and hostname by default. Ctrl-T hides or restores the columns. The hostname stays on the right and columns drop away as the window narrows. A blank line separates the results and prompt. The footer shows your position and F2 Setup, with the directory when it fits. Scope and matching options appear only once, in the prompt or footer. Small windows use a single input line. Set `panel = false` to keep that layout at every size.
 
 The left margin marks the selection with `>` and failed commands with `!`. A long selection continues on an indented line. A dim ellipsis marks hidden text. Press `?` in the expanded list for the full command, start time, duration, exit code, host, shell and directory. Press `c` to copy the original command, including line breaks. Scroll with the arrows, then press `?` or Escape to return. Use Alt+? to search for a literal question mark. In compact and inline views, just type `?`. In the shell, Right Arrow inserts the full original command for editing. Multiline commands still require confirmation.
 
 Local copies use `wl-copy` on Wayland, `xclip` on X11 or `pbcopy` on macOS. The dialog closes when the helper succeeds. Over SSH or without a helper, it closes after sending an OSC 52 request. Your terminal can ignore that request. Use your terminal’s paste shortcut to paste into the search prompt. Bracketed paste treats tabs and line breaks as spaces.
 
-A custom prompt keeps the input on one line. The prompt accepts literal text, `{host}` and `{scope}`. The picker prefixes the active scope if you omit `{scope}`. The selected host takes up to 12 columns and defaults to `recursh` when unknown. For a fixed label after the scope, try `prompt = "(recursh): "` and `context = "host-age"`. This puts the host and age on the right when space permits in compact and inline views.
+A custom prompt keeps the input on one line. The prompt accepts literal text, `{host}` and `{scope}`. The picker prefixes the active scope if you omit `{scope}`. The selected host takes up to 12 columns and defaults to `recursh` when unknown. For a fixed label after the scope, try `prompt = "(recursh): "` and `context = "host-age"`. This puts the host and age on the right when space permits in inline view.
 
 By default, Aurora uses Fine in the expanded panel when the terminal supports pixel graphics. Compact prompts and other true-colour terminals use Subtle, which briefly lights the prompt as you type. Slow loads and refreshes show a working line after 120 ms. Large searches can show the same indicator. It disappears as soon as the work finishes. Amber signals no match. Set `motion = "off"` for a still bar or `"ambient"` for a gentle continuous wave. Use `motion = "fine"` for the moving green and violet northern lights from the recap.
 
@@ -156,7 +179,7 @@ The hook records the command, directory, host, shell, session, time, duration an
 
 Start a command with a space or [pause recording](../README.md#search-from-the-command-line). The built-in filter rejects some credential patterns. See [security limits](security.md) before using real history.
 
-Capture never prompts for credentials. A command that never returns to a prompt can be lost. In Zsh, Bash and Fish, check `RECURSH_SKIPPED` for rejected or failed submissions. The capture process has a one-second deadline. If it times out, check history before assuming the write failed.
+Capture never prompts for credentials. A command that never returns to a prompt can be lost. In Zsh, Bash and Fish, check `RECURSH_SKIPPED` for rejected or failed submissions. The last skipped hook status is in `RECURSH_LAST_SKIP`. Code 75 means writer contention, 77 means privacy screening and 124 means the one-second deadline elapsed. If it times out, check history before assuming the write failed.
 
 - Zsh records logical and resolved paths before execution and submits the result at the next prompt.
 - Bash needs version 5 or newer. History settings can suppress entries. Timing includes typing between prompts.
@@ -189,7 +212,7 @@ Import accepts UTF-8 files up to 64 MiB. It screens commands and writes to a sep
 
 - Atuin imports use source IDs when available and skip deleted or running commands.
 - Native imports use the source type, timestamp, text and repetition count. Identical records from separate files can merge.
-- Bash history without timestamps can lose multiline boundaries. Fish imports read `cmd` and `when`. Unknown durations use zero.
+- Bash history without timestamps can lose multiline boundaries. Fish imports read `cmd` and `when`. Unknown durations use `null`. Duration and exit comparisons skip unknown values. Extended Zsh history can supply duration even when exit status is missing.
 
 ## Recaps and exports
 

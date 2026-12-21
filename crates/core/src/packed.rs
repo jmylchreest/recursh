@@ -1,12 +1,13 @@
-//! Disposable v2 metadata. Ten dictionary offsets per row, followed by
-//! timestamp, duration and exit code. Zero denotes an absent physical path.
+//! Disposable v4 metadata. Eleven dictionary offsets per row, followed by
+//! timestamp, duration, exit code and duration presence. Zero denotes an absent physical path or user.
 use super::{Error, Event, EventRef};
 use std::collections::HashMap;
 use zeroize::Zeroizing;
 
 pub const MAX_ROWS: usize = 4096;
-const FIELDS: usize = 10;
-const ROW_BYTES: usize = FIELDS * 2 + 8 + 8 + 4;
+const FIELDS: usize = 11;
+const START: usize = FIELDS * 2;
+const ROW_BYTES: usize = FIELDS * 2 + 8 + 8 + 4 + 1;
 
 pub struct Packed {
     text: Zeroizing<String>,
@@ -45,6 +46,7 @@ impl Packed {
                 Some(&e.executable),
                 Some(&e.logical),
                 e.physical.as_ref(),
+                e.user.as_ref(),
             ] {
                 let n = if let Some(s) = value {
                     let next = u16::try_from(ends.len()).map_err(|_| Error::Invalid)?;
@@ -59,8 +61,9 @@ impl Packed {
                 rows.extend_from_slice(&n.to_le_bytes());
             }
             rows.extend_from_slice(&e.start_us.to_le_bytes());
-            rows.extend_from_slice(&e.duration_us.to_le_bytes());
+            rows.extend_from_slice(&e.duration_us.unwrap_or_default().to_le_bytes());
             rows.extend_from_slice(&e.exit.to_le_bytes());
+            rows.push(u8::from(e.duration_us.is_some()));
         }
         Ok(Self {
             text,
@@ -108,7 +111,7 @@ impl Packed {
         for row in rows.as_chunks::<ROW_BYTES>().0 {
             for (i, pair) in row[..FIELDS * 2].as_chunks::<2>().0.iter().enumerate() {
                 let id = usize::from(u16::from_le_bytes(*pair));
-                if id > strings || (id == 0 && i != FIELDS - 1) {
+                if id > strings || (id == 0 && i < 9) {
                     return None;
                 }
             }
@@ -137,6 +140,15 @@ impl Packed {
             .map(|r| (self.field(r, 0), self.field(r, 1), start(r)))
     }
 
+    pub fn candidate(&self, i: usize) -> (&str, &str, &str, i64) {
+        let r = &self.rows[i * ROW_BYTES..][..ROW_BYTES];
+        (
+            self.field(r, 0),
+            self.field(r, 1),
+            self.field(r, 2),
+            start(r),
+        )
+    }
     pub fn get(&self, i: usize) -> EventRef<'_> {
         let r = &self.rows[i * ROW_BYTES..][..ROW_BYTES];
         let field = |n| self.field(r, n);
@@ -145,6 +157,7 @@ impl Packed {
             id: field(1),
             command: field(2),
             host: field(3),
+            user: (r[20] != 0 || r[21] != 0).then(|| field(10)),
             session: field(4),
             shell: field(5),
             version: field(6),
@@ -152,11 +165,12 @@ impl Packed {
             logical: field(8),
             physical: (r[18] != 0 || r[19] != 0).then(|| field(9)),
             start_us: start(r),
-            duration_us: u64::from_le_bytes(std::array::from_fn(|j| r[28 + j])),
-            exit: i32::from_le_bytes(std::array::from_fn(|j| r[36 + j])),
+            duration_us: (r[ROW_BYTES - 1] == 1)
+                .then(|| u64::from_le_bytes(std::array::from_fn(|j| r[START + 8 + j]))),
+            exit: i32::from_le_bytes(std::array::from_fn(|j| r[START + 16 + j])),
         }
     }
 }
 fn start(row: &[u8]) -> i64 {
-    i64::from_le_bytes(std::array::from_fn(|i| row[20 + i]))
+    i64::from_le_bytes(std::array::from_fn(|i| row[START + i]))
 }

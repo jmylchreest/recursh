@@ -88,11 +88,17 @@ impl Layout {
                 (Column::Age, None) => "Age".into(),
                 (Column::Exit, None) => "Exit".into(),
                 (Column::Duration, None) => "Duration".into(),
-                (Column::Host, Some(e)) => display(e.host),
+                (Column::Host, Some(e)) => {
+                    if e.hostname().is_empty() {
+                        "unknown".into()
+                    } else {
+                        display(e.hostname())
+                    }
+                }
                 (Column::Age, Some(e)) => console::age_as(e.start_us, self.age),
-                (Column::Exit | Column::Duration, Some(e)) if e.exit == -1 => "-".into(),
+                (Column::Exit, Some(e)) if e.exit == -1 => "-".into(),
                 (Column::Exit, Some(e)) => e.exit.to_string(),
-                (Column::Duration, Some(e)) => duration(e.duration_us),
+                (Column::Duration, Some(e)) => e.duration_us.map_or_else(|| "-".into(), duration),
             };
             let cell = shorten(&value, width);
             out.push_str(&" ".repeat(2 + usize::from(width) - cell.width()));
@@ -155,13 +161,54 @@ fn split(text: &str, width: u16, wrap: bool) -> (&str, Option<&str>) {
 }
 
 impl Screen {
+    pub(super) fn compact_lines(
+        &self,
+        rows: &[EventRef<'_>],
+        selected: usize,
+        width: u16,
+        available: u16,
+    ) -> Vec<String> {
+        if width < 5 {
+            return vec![clip(rows.get(selected).map_or("", |e| e.command), width)];
+        }
+        if rows.is_empty() {
+            return vec![clip("No matching commands", width)];
+        }
+        let count = usize::from(
+            self.ui
+                .compact_rows
+                .map_or(5, std::num::NonZeroU16::get)
+                .min(available),
+        );
+        let first = (selected + 1).saturating_sub(count);
+        let layout = self.layout_for(width, self.ui.compact_fields());
+        let mut lines: Vec<_> = rows
+            .iter()
+            .skip(first)
+            .take(count)
+            .enumerate()
+            .map(|(i, e)| self.command_row(e, &layout, first + i == selected, false).0)
+            .collect();
+        if lines.len() < usize::from(available) {
+            lines.insert(0, String::new());
+        }
+        if self.ui.position == Position::Above {
+            lines.reverse();
+        }
+        lines
+    }
+
     fn layout(&self, width: u16) -> Layout {
+        self.layout_for(width, self.ui.fields())
+    }
+
+    fn layout_for(&self, width: u16, fields: &[Column]) -> Layout {
         Layout::new(
             width,
             if self.columns == Columns::Hidden {
                 &[]
             } else {
-                self.ui.fields()
+                fields
             },
             self.ui.age,
         )

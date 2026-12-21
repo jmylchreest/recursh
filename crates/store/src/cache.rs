@@ -17,6 +17,47 @@ fn load(cache: &Store, name: &str, key: &Key, aad: &[u8]) -> Option<Zeroizing<Ve
     open(key, aad, &buf).ok()
 }
 impl Store {
+    pub(super) fn cached_imports(&self, id: &Identity, key: &Key, root: &Path) -> Result<History> {
+        let source = self.import_bytes()?;
+        let mut history = History::default();
+        if source.is_empty() {
+            return Ok(history);
+        }
+        let cache = Self::new(root.join("timeline-v1").join(id.writer())).ok();
+        let aad = Sha256::new()
+            .chain_update(b"recursh-import-rows-v4")
+            .chain_update(id.writer())
+            .chain_update(&source)
+            .finalize();
+        let name = "imports.block";
+        if let Some(data) = cache.as_ref().and_then(|c| load(c, name, key, &aad))
+            && let Some(reopened) = History::reopen_imports(id.writer(), &data)
+        {
+            return Ok(reopened);
+        }
+        let events: Vec<_> = Self::decode_imports(key, &source)?
+            .into_values()
+            .flatten()
+            .collect();
+        drop(source);
+        if let Some(cache) = cache
+            && events.len() >= 128
+            && events.iter().all(|e| e.writer == id.writer())
+        {
+            let (packed, bytes) = History::pack_imports(&events)?;
+            if bytes.len() as u64 + 28 <= MAX_BYTES
+                && let Ok(sealed) = seal(key, &aad, &bytes)
+            {
+                let _ = cache.replace(name, &sealed);
+            }
+            return Ok(packed);
+        }
+        for event in events {
+            history.insert(event)?;
+        }
+        Ok(history)
+    }
+
     pub(super) fn load_blocks(
         &self,
         id: &Identity,
@@ -25,7 +66,7 @@ impl Store {
         root: &Path,
         history: &mut History,
     ) -> Result<()> {
-        // Keep the original path so each v2 write replaces its v1 predecessor.
+        // Keep the original path so each v4 write replaces its predecessor.
         // The authenticated domain below, not the directory, selects the format.
         let cache = Self::new(root.join("timeline-v1").join(id.writer())).ok();
         let mut source = BufReader::new(self.local_file("journal", false)?);
@@ -37,7 +78,7 @@ impl Store {
             frames.clear();
             ciphertext.clear();
             let mut hash = Sha256::new();
-            hash.update(b"recursh-timeline-v2");
+            hash.update(b"recursh-timeline-v4");
             hash.update(id.writer());
             hash.update(start.to_le_bytes());
             while pos < end && frames.len() < 4096 && pos - start < 2 * 1024 * 1024 {
@@ -124,8 +165,9 @@ mod tests {
                 executable: "zsh".into(),
                 logical: "/bench".into(),
                 physical: None,
+                user: None,
                 start_us: i,
-                duration_us: 10,
+                duration_us: Some(10),
                 exit: 0,
             };
             let raw = serde_json::to_vec(&event).map_err(|_| crate::Error::Invalid)?;

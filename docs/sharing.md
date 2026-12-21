@@ -77,6 +77,8 @@ recursh recovery verify /media/backup/history-001.recursh --recovery-key /media/
 
 Creating the key protects future publications. The backup covers the original writer's entire committed local journal, including earlier captures. Imports and other writers need separate backups. Repeat the backup and verification with a new filename as history grows.
 
+New snapshots store encrypted chunks and a signed list of their hashes in one file. Backup reports the execution count, chunk count and file size. Verification checks the full list. Restore publishes local history only after verification. This version reads earlier snapshots. Older clients cannot read new snapshots or restored files.
+
 On a fresh unlocked installation, restore once.
 
 ```sh

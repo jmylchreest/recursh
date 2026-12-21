@@ -32,7 +32,7 @@ _recursh_precmd() {
   builtin printf '%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s' \
     "$line" "$_recursh_pwd" "$_recursh_real" "$HOST" "$_recursh_session" \
     "$ZSH_VERSION" "$_recursh_exe" "$_recursh_start" "$ended" "$rc" |
-    command "$_recursh_bin" __hook capture 2>/dev/null || (( ++RECURSH_SKIPPED ))
+    command "$_recursh_bin" __hook capture 2>/dev/null || { RECURSH_LAST_SKIP=$?; (( ++RECURSH_SKIPPED )); }
   return 0
 }
 
@@ -55,3 +55,25 @@ add-zsh-hook preexec _recursh_preexec
 add-zsh-hook precmd _recursh_precmd
 zle -N recursh-search _recursh_pick
 bindkey '^R' recursh-search
+
+_zsh_autosuggest_strategy_recursh() {
+  emulate -L zsh
+  suggestion=''
+  [[ -z ${RECURSH_PRIVATE+x} && -n $1 && $1 != [[:space:]]* ]] || return 0
+  suggestion=$(builtin printf '%s' "$1" | command "$_recursh_bin" __hook suggest 2>/dev/null) || suggestion=''
+}
+_recursh_complete() {
+  emulate -L zsh
+  local suggestion
+  _zsh_autosuggest_strategy_recursh "$BUFFER"
+  if [[ -n $suggestion ]]; then
+    BUFFER=$suggestion
+    CURSOR=${#BUFFER}
+  fi
+}
+zle -N recursh-complete _recursh_complete
+bindkey '^[r' recursh-complete
+if [[ ${RECURSH_AUTOSUGGEST:-1} != 0 ]]; then
+  (( ${+ZSH_AUTOSUGGEST_STRATEGY} )) || typeset -ga ZSH_AUTOSUGGEST_STRATEGY=(history)
+  ZSH_AUTOSUGGEST_STRATEGY=(recursh ${${=ZSH_AUTOSUGGEST_STRATEGY}:#recursh})
+fi

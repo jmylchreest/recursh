@@ -15,9 +15,10 @@ fn row(writer: &str, i: i64) -> Event {
         version: "5.9".into(),
         executable: "/bin/zsh".into(),
         physical: None,
+        user: None,
         logical: "/sensitive/path".into(),
         start_us: i,
-        duration_us: 0,
+        duration_us: Some(0),
         exit: 0,
     }
 }

@@ -42,6 +42,8 @@ recursh init fish | source    # Fish
 
 First use creates an encrypted journal. Unlock uses Secret Service on Linux or Keychain on macOS. On a headless Linux machine, install `keyutils` and run `recursh unlock --passphrase` before loading the integration.
 
+Type part of a command and press **Alt-R** to fill the line from history. Frequent, recent commands rank first. With zsh-autosuggestions or Bash’s ble.sh, suggestions appear as you type. See [shell suggestions](docs/local.md#shell-suggestions).
+
 Run `echo hello-recursh`, press **Ctrl-R** and type `hello`.
 
 ```text
@@ -49,9 +51,13 @@ echo hello-recursh
 [global] (laptop): hello
 ```
 
+Ctrl-R opens the full list by default. Compact shows five matches and their ages above the prompt. Inline fits on one line. Press F2 to choose the opening layout or [configure the row count and columns](docs/local.md#settings).
+
 | Key | Action |
 | --- | --- |
-| Tab | Accept a filter suggestion or switch layouts |
+| Tab | Complete the selected command in the picker, or accept a filter suggestion |
+| Ctrl-Space / F3 | Toggle the full list |
+| Shift-Tab | Cycle through expanded, compact and inline |
 | ? | Inspect the selected command in the expanded list. Press c to copy it. Alt+? types a question mark |
 | Home / End or Ctrl-A / Ctrl-E | Move to the start or end of the query |
 | Left / Right | Move one character. At the end, Right inserts the selection in the shell |
@@ -71,7 +77,7 @@ echo hello-recursh
 
 Try `gsts` to find `git status`. Ctrl-R favours close matches and matching case. Type an uppercase letter to require exact case. An empty query shows recent commands first.
 
-The prompt shows the active scope and the selected command’s host. Type `@` for hosts and scope or `$` for filters. Use the arrows to choose and press Tab or Enter to accept. Press Ctrl-O, mark hosts with Space and press Enter to filter without losing your query. [Picker settings](docs/local.md#settings) let you change the prompt, put results below it or fit everything on one line.
+Type `@` for hosts and scope or `$` for filters. Try `user:alex git` to search across hosts. Use the arrows to choose and press Tab or Enter to accept. Press Ctrl-O, mark hosts with Space and press Enter to filter without losing your query. [Picker settings](docs/local.md#settings) let you change the prompt, put results below it or fit everything on one line.
 
 ## Search from the command line
 

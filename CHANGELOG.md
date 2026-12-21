@@ -4,6 +4,15 @@
 
 ### Added
 
+- Compact shows five matches with ages by default. Scroll through all matches and configure the visible rows and columns independently of the full list.
+- Shift-Tab cycles through all three layouts. Inline history navigation puts the cursor at the end of the selected command. F2 uses the available height for settings.
+- Inline and compact prompts wait for input before showing history. Aurora now spans the full inline row, including the suggestion.
+- Tab completes the selected command in the picker. Ctrl-Space or F3 toggles the full list. F2 keeps compact and inline prompts in place.
+- Ctrl-R opens the full list by default. Choose an initial layout in F2.
+- Search by username across hosts. The filter menu suggests recorded users, including those from Atuin history.
+- Reuse encrypted imported history between keystrokes for faster shell suggestions.
+- Suggest commands by frequency and recency through zsh-autosuggestions and ble.sh. Alt-R completes the command in the shell.
+- Write large backups in encrypted chunks and report their size. Older snapshots remain readable.
 - Edit the search query with your shell’s cursor style. Move by character or word, cut text and restore it with Ctrl-Y.
 - Paste text into the picker without triggering shortcuts or submitting a selection on terminals with bracketed paste.
 - Press `c` in command details to copy the original command using the desktop clipboard or OSC 52. The wider dialog shows multiline commands in a separate block.
@@ -19,7 +28,12 @@
 
 ### Fixed
 
-- Keep search usable with invalid settings. A broken config or scope falls back to local history.
+- Aurora keeps its animation timing while you preview or save picker settings. Changing motion starts the new effect.
+- Recheck access in open dialogs and before copying a command.
+- Reuse verified batches on incremental sync, stream publication and shorten the journal lock during purge.
+- Skip known text mismatches on fuzzy query extensions and filter before ranking.
+- Distinguish unknown imported durations from measured zero. Unknown durations are null in JSON.
+- Keep search usable with invalid settings. A broken config or scope uses the default global search.
 - Status lists captured and imported executions separately.
 - Remove blank lines from release checksums and verify them with shasum.
 - Pass the release PR token to release-plz through `GIT_TOKEN`.

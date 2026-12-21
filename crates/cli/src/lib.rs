@@ -14,6 +14,7 @@ mod secret_service;
 mod setup;
 mod sharing;
 mod shells;
+mod suggest;
 use recursh_store::exchange::Operation;
 
 use anyhow::{Context, Result, ensure};
@@ -41,7 +42,7 @@ struct Cli {
 enum Action {
     #[command(hide = true, name = "__hook")]
     Hook {
-        #[arg(value_parser=["initialize","capture","select","publish"])]
+        #[arg(value_parser=["initialize","capture","select","publish","suggest"])]
         mode: String,
         #[arg(long, default_value = "zsh")]
         shell: String,
@@ -193,8 +194,8 @@ impl View {
     }
     fn eligible(&self, e: &recursh_core::EventRef<'_>) -> bool {
         (!self.success || e.exit == 0)
-            && self.local_host().is_none_or(|host| host == e.host)
-            && (self.host.is_empty() || self.host.iter().any(|h| h == e.host))
+            && self.local_host().is_none_or(|host| host == e.hostname())
+            && (self.host.is_empty() || self.host.iter().any(|h| e.matches_host(h)))
     }
 }
 fn password(prompt: &str) -> Result<Zeroizing<String>> {
@@ -256,17 +257,24 @@ fn capture(store: &Store, id: &Identity, shell: &str) -> Result<()> {
         command: command.into(),
         logical: logical.into(),
         physical: (!physical.is_empty()).then(|| physical.into()),
+        user: ["USER", "LOGNAME", "USERNAME"]
+            .iter()
+            .find_map(|key| std::env::var(key).ok().filter(|s| !s.is_empty())),
         host: host.into(),
         session: session.into(),
         shell: shell.into(),
         version: version.into(),
         executable: exe.into(),
         start_us,
-        duration_us,
+        duration_us: Some(duration_us),
         exit: status.parse()?,
     };
     let key = cached(id)?;
-    store.append(id, &key, &event)?;
+    match store.append(id, &key, &event) {
+        Err(recursh_store::Error::Busy) => std::process::exit(75),
+        Err(recursh_store::Error::Policy(recursh_core::Error::Private)) => std::process::exit(77),
+        result => result?,
+    }
     // The capture is durable even when the directory transport is unavailable.
     if store.publication_due(&key).unwrap_or(false)
         && let Ok(bin) = env::current_exe()
@@ -312,11 +320,11 @@ pub fn run() -> Result<()> {
         }
         return Ok(());
     }
-    if matches!(&action, Action::Hook{mode,..} if mode=="capture") {
+    if matches!(&action, Action::Hook{mode,..} if mode=="capture" || mode=="suggest") {
         // The shell must regain its prompt even if a credential provider stalls.
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_secs(1));
-            std::process::exit(1);
+            std::process::exit(124);
         });
     }
     let root = Root::State.resolve()?;
@@ -453,8 +461,8 @@ fn open_history<'a>(
         Action::Search {
             interactive: true,
             ..
-        } | Action::Hook { .. }
-    );
+        }
+    ) || matches!(action, Action::Hook {mode,..} if mode=="select");
     let live = picker::loading(show_progress, || {
         recursh_store::LiveHistory::cached(store, id, key, dir, Root::Cache.resolve().ok())
     })?;
@@ -464,6 +472,9 @@ fn open_history<'a>(
 fn read_history(action: Action, store: &Store, id: &Identity) -> Result<()> {
     let mut out = io::stdout();
     let key = read_key(&action, id)?;
+    if matches!(&action,Action::Hook{mode,..} if mode=="suggest") {
+        return suggest::run(&action, store, id, &key);
+    }
     let (mut live, global) = open_history(&action, store, id, &key)?;
     let history = live.history();
     let check = || store.validate(id);

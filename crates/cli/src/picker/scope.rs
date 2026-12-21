@@ -99,6 +99,7 @@ impl Screen {
         if global != view.scope.shared {
             let dir = if global { exchange()? } else { None };
             self.working("Loading history", || live.set_scope(dir))?;
+            self.narrow = crate::filter::Narrow::default();
             view.scope.shared = global;
         }
         view.host = fixed_host.to_vec();
@@ -130,7 +131,7 @@ impl Screen {
             let options = choices(
                 live.history()
                     .events()
-                    .map(|e| e.host)
+                    .map(|e| e.hostname())
                     .filter(|host| current.1.local_host().is_none_or(|local| local == *host))
                     .filter(|host| fixed_host.is_empty() || fixed_host.iter().any(|h| h == *host)),
             );

@@ -3,7 +3,7 @@ use super::{
     dialog::{Dialog, Row},
     table::Columns,
 };
-use crate::config::{Age, Column, Motion, Palette};
+use crate::config::{Age, Column, Motion, Palette, Style};
 use anyhow::{Result, ensure};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use recursh_core::paths::Root;
@@ -53,6 +53,7 @@ fn save(path: &Path, ui: &Ui) -> Result<()> {
     for (key, mut value) in [
         ("columns", Value::Array(cols)),
         ("age", name(ui.age).into()),
+        ("style", name(ui.style).into()),
         ("theme", name(ui.theme).into()),
         ("palette", ui.palette.name().into()),
         ("motion", name(ui.motion).into()),
@@ -120,8 +121,13 @@ fn change(ui: &mut Ui, index: usize, back: bool, palettes: &[Palette]) {
         ),
         4 => ui.panel = Some(ui.panel == Some(false)),
         5 => ui.wrap = Some(ui.wrap == Some(false)),
+        6 => cycle(
+            &mut ui.style,
+            &[Style::Expanded, Style::Compact, Style::Inline],
+            back,
+        ),
         i => {
-            let col = FIELDS[i - 6];
+            let col = FIELDS[i - 7];
             let mut fields = ui.fields().to_vec();
             if fields.contains(&col) {
                 fields.retain(|c| *c != col);
@@ -151,6 +157,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
         Row::Option("Age format".into(), name(ui.age)),
         Row::Option("Input panel".into(), state(ui.panel != Some(false))),
         Row::Option("Wrap command".into(), state(ui.wrap != Some(false))),
+        Row::Option("Initial layout".into(), name(ui.style)),
         Row::Text(String::new()),
         Row::Section("Result columns"),
     ];
@@ -163,6 +170,65 @@ fn rows(ui: &Ui) -> Vec<Row> {
     list
 }
 impl Screen {
+    fn preview_appearance(&mut self, previous: Option<super::glow::Playback>) -> Result<()> {
+        let mut next = Glow::new(&self.ui);
+        if let Some(glow) = &mut next
+            && let Some(playback) = previous
+        {
+            glow.resume(playback);
+        }
+        if self
+            .glow
+            .as_ref()
+            .is_some_and(|g| g.motion_changed(&self.ui))
+        {
+            self.clear_image()?;
+        }
+        self.glow = next;
+        self.styled = styled(&self.ui);
+        Ok(())
+    }
+
+    fn wait_settings(
+        &mut self,
+        live: &super::LiveHistory<'_>,
+        options: &[Row],
+        focus: usize,
+        hint: &str,
+    ) -> Result<bool> {
+        let mut check = std::time::Instant::now() + super::INTERVAL;
+        loop {
+            let when = if self.expanded {
+                self.glow.as_ref().and_then(Glow::deadline)
+            } else {
+                None
+            };
+            let ready = event::poll(
+                when.map_or(check, |at| at.min(check))
+                    .saturating_duration_since(std::time::Instant::now()),
+            )?;
+            if ready || std::time::Instant::now() >= check {
+                if live.dialog_stale()? {
+                    return Ok(false);
+                }
+                check = std::time::Instant::now() + super::INTERVAL;
+            }
+            if ready {
+                break;
+            }
+            if when.is_none_or(|at| at > std::time::Instant::now()) {
+                continue;
+            }
+            let mut changes = Vec::new();
+            if let Some(glow) = &mut self.glow {
+                glow.paint(&mut changes, std::time::Instant::now())?;
+            }
+            if !changes.is_empty() {
+                self.dialog(changes, Dialog::Settings, options, focus, hint)?;
+            }
+        }
+        Ok(true)
+    }
     pub(super) fn settings(
         &mut self,
         hits: &[recursh_core::EventRef<'_>],
@@ -170,12 +236,15 @@ impl Screen {
         selected: usize,
         view: &crate::View,
         all: bool,
+        live: &super::LiveHistory<'_>,
     ) -> Result<()> {
-        self.clear_image()?;
-        let compact = !self.expanded;
-        if compact {
-            self.toggle()?;
+        #[cfg(test)]
+        if self.gallery.is_some() {
+            self.clear_image()?;
         }
+        let initial = self.glow.as_ref().map(Glow::playback);
+        let mut playback = initial;
+        let compact = !self.expanded;
         let palettes = super::palette::available();
         let original = self.ui.clone();
         let previous_columns = std::mem::replace(&mut self.columns, Columns::Configured);
@@ -184,32 +253,38 @@ impl Screen {
         let mut index: usize = 0;
         let mut hint = String::from("Space change   Enter save");
         loop {
-            let frame = if redraw {
+            let frame = if redraw && !compact {
                 self.lines.clear();
                 redraw = false;
                 self.render(hits, query, selected, view, all, false)?
             } else {
                 Vec::new()
             };
-            let options = rows(&self.ui);
+            let mut options = rows(&self.ui);
+            if compact && usize::from(crossterm::terminal::size()?.1) < options.len() + 3 {
+                options.retain(|r| !matches!(r, Row::Text(_)));
+            }
             let focus = options
                 .iter()
                 .enumerate()
                 .filter(|(_, r)| matches!(r, Row::Option(..)))
                 .nth(index)
                 .map_or(0, |(i, _)| i);
-            self.dialog(frame, Dialog::Settings, &options, focus, &hint)?;
-            while let Some(when) = self.glow.as_ref().and_then(Glow::deadline) {
-                if event::poll(when.saturating_duration_since(std::time::Instant::now()))? {
-                    break;
-                }
-                let mut changes = Vec::new();
-                if let Some(glow) = &mut self.glow {
-                    glow.paint(&mut changes, std::time::Instant::now())?;
-                }
-                if !changes.is_empty() {
-                    self.dialog(changes, Dialog::Settings, &options, focus, &hint)?;
-                }
+            if compact {
+                let size = crossterm::terminal::size()?;
+                let (prompt, _) = self.input(
+                    hits.get(selected),
+                    &self.scope_prompt(view),
+                    query,
+                    false,
+                    size.0,
+                );
+                self.settings_preview(&options, focus, &hint, &prompt, size)?;
+            } else {
+                self.dialog(frame, Dialog::Settings, &options, focus, &hint)?;
+            }
+            if !self.wait_settings(live, &options, focus, &hint)? {
+                break;
             }
             let Event::Key(k) = event::read()? else {
                 redraw = true;
@@ -222,12 +297,13 @@ impl Screen {
                 KeyCode::Esc | KeyCode::F(2) => break,
                 KeyCode::Char('c' | 'g') if k.modifiers.contains(KeyModifiers::CONTROL) => break,
                 KeyCode::Up => index = index.saturating_sub(1),
-                KeyCode::Down => index = (index + 1).min(5 + FIELDS.len()),
+                KeyCode::Down => index = (index + 1).min(6 + FIELDS.len()),
                 KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') => {
-                    self.clear_image()?;
                     change(&mut self.ui, index, k.code == KeyCode::Left, &palettes);
-                    self.glow = Glow::new(&self.ui);
-                    self.styled = styled(&self.ui);
+                    if index <= 2 {
+                        playback = self.glow.as_ref().map(Glow::playback).or(playback);
+                        self.preview_appearance(playback)?;
+                    }
                     redraw = true;
                 }
                 KeyCode::Enter => {
@@ -246,16 +322,14 @@ impl Screen {
                 _ => {}
             }
         }
-        self.clear_image()?;
         if !apply {
             self.ui = original;
             self.columns = previous_columns;
-            self.glow = Glow::new(&self.ui);
-            self.styled = styled(&self.ui);
+            self.preview_appearance(initial)?;
         }
         self.lines.clear();
         if compact {
-            self.toggle()?;
+            self.clear_preview()?;
         }
         Ok(())
     }
@@ -291,7 +365,8 @@ mod tests {
             "[search]\nscope='local'\n[ui]\nprompt='test'\nfuture=true\nage='bad' # note\n",
         )?;
         change(&mut ui, 3, true, &[]);
-        change(&mut ui, 9, false, &[]);
+        change(&mut ui, 6, false, &[]);
+        change(&mut ui, 10, false, &[]);
         save(&path, &ui)?;
         let data = fs::read_to_string(&path)?;
         assert!(data.contains("future=true"));
@@ -299,6 +374,7 @@ mod tests {
         let saved = Config::parse(&data).ui;
         assert_eq!(saved.prompt.as_deref(), Some("test"));
         assert_eq!(saved.age, Age::Iso);
+        assert_eq!(saved.style, Style::Compact);
         assert!(saved.fields().contains(&Column::Shell));
         Ok(())
     }

@@ -35,6 +35,16 @@ impl Pulse {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Playback {
+    motion: Motion,
+    effect: Motion,
+    padded: bool,
+    origin: Instant,
+    start: Instant,
+    pulse: Pulse,
+}
+
 pub struct Glow {
     motion: Motion,
     light: bool,
@@ -42,6 +52,7 @@ pub struct Glow {
     start: Instant,
     pulse: Pulse,
     input: String,
+    used: u16,
     row: Option<u16>,
     accent: Rgb,
     width: u16,
@@ -83,6 +94,7 @@ impl Glow {
             start: Instant::now(),
             pulse: Pulse::Open,
             input: String::new(),
+            used: 0,
             row: None,
             accent: [0; 3],
             width: 0,
@@ -94,10 +106,37 @@ impl Glow {
         }
     }
     const fn effect(&self) -> Motion {
+        self.effect_for(self.padding.is_some())
+    }
+    const fn effect_for(&self, padded: bool) -> Motion {
         match self.motion {
-            Motion::Auto if self.pixels && self.padding.is_some() => Motion::Fine,
+            Motion::Auto if self.pixels && padded => Motion::Fine,
             Motion::Auto => Motion::Subtle,
             other => other,
+        }
+    }
+
+    pub(super) fn motion_changed(&self, ui: &Ui) -> bool {
+        ui.theme != Theme::Aurora || ui.motion != self.motion
+    }
+
+    pub(super) const fn playback(&self) -> Playback {
+        Playback {
+            motion: self.motion,
+            effect: self.effect(),
+            padded: self.padding.is_some(),
+            origin: self.origin,
+            start: self.start,
+            pulse: self.pulse,
+        }
+    }
+
+    pub(super) fn resume(&mut self, previous: Playback) {
+        // Auto can resolve to the explicitly selected animation on this terminal.
+        if self.motion == previous.motion || self.effect_for(previous.padded) == previous.effect {
+            self.origin = previous.origin;
+            self.start = previous.start;
+            self.pulse = previous.pulse;
         }
     }
 
@@ -111,6 +150,7 @@ impl Glow {
     pub fn reset(&mut self, input: &str, width: u16, row: Option<u16>, empty: bool, shared: bool) {
         let width = width.saturating_sub(1);
         input.clone_into(&mut self.input);
+        self.used = u16::try_from(input.width()).unwrap_or(width);
         self.row = row;
         self.accent = match (empty, shared) {
             (true, _) => [236, 157, 55],
@@ -119,8 +159,17 @@ impl Glow {
         };
 
         self.width = width;
+        self.last_edge = None;
         self.previous.clear();
         self.fine.clear();
+    }
+
+    // Inline hints already contain styling. Count text cells before adding ANSI.
+    pub fn inline(&mut self, start: u16, text: &str, cells: u16) {
+        self.input
+            .push_str(&" ".repeat(usize::from(start.saturating_sub(self.used))));
+        self.input.push_str(text);
+        self.used = start.saturating_add(cells);
     }
 
     const fn base(&self) -> Rgb {
@@ -299,7 +348,7 @@ impl Glow {
         Ok(())
     }
     fn quadrants(&mut self, out: &mut Vec<u8>, elapsed: Duration, clock: f32) -> io::Result<()> {
-        let used = u16::try_from(self.input.width()).unwrap_or(self.width);
+        let used = self.used;
         let mut index = 0;
         let mut changed = false;
         for (band, row) in [
@@ -421,7 +470,7 @@ impl Glow {
             return self.quadrants(out, elapsed, clock);
         }
         let padded = self.paint_padding(out, elapsed, clock)?;
-        let used = u16::try_from(self.input.width()).unwrap_or(self.width);
+        let used = self.used;
         let tail = self.width.saturating_sub(used);
         let mut changed = false;
         let mut last = None;
@@ -492,6 +541,43 @@ fn blend(base: Rgb, tint: Rgb, t: f32) -> Rgb {
 mod tests {
     use super::*;
     #[test]
+    fn preview_preserves_phase_and_finished_pulses() -> io::Result<()> {
+        for motion in [Motion::Subtle, Motion::Ambient, Motion::Fine] {
+            let mut original = Glow::with_palette(motion, false);
+            original.trigger(Pulse::Edit);
+            let playback = original.playback();
+            let mut preview = Glow::with_palette(motion, true);
+            preview.resume(playback);
+            assert_eq!(preview.origin, original.origin);
+            assert_eq!(preview.start, original.start);
+            assert!(matches!(preview.pulse, Pulse::Edit));
+            preview.reset("git", 80, None, false, true);
+            preview.paint(&mut Vec::new(), original.start + Duration::from_millis(300))?;
+            assert_eq!(preview.deadline().is_none(), motion == Motion::Subtle);
+
+            let mut different = Glow::with_palette(Motion::Off, false);
+            let fresh = different.origin;
+            different.resume(playback);
+            assert_eq!(different.origin, fresh);
+            assert!(matches!(different.pulse, Pulse::Open));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn equivalent_auto_and_fine_keep_the_same_wave() {
+        let mut auto = Glow::with_palette(Motion::Auto, false);
+        auto.pixels = true;
+        auto.set_padding(Some([1, 3]));
+        auto.trigger(Pulse::Refresh);
+        let mut fine = Glow::with_palette(Motion::Fine, false);
+        fine.pixels = true;
+        fine.resume(auto.playback());
+        assert!(matches!(fine.pulse, Pulse::Refresh));
+        assert_eq!(fine.origin, auto.origin);
+    }
+
+    #[test]
     fn auto_only_animates_pixels_in_supported_panels() {
         let mut glow = Glow::with_palette(Ui::default().motion, false);
         glow.set_padding(Some([1, 3]));
@@ -532,6 +618,30 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn inline_suggestion_survives_animation() -> io::Result<()> {
+        for motion in [Motion::Subtle, Motion::Ambient, Motion::Fine, Motion::Off] {
+            let mut glow = Glow::with_palette(motion, false);
+            glow.reset("git ", 30, None, false, true);
+            let suffix = "\x1b[2m界\x1b[22m";
+            glow.inline(4, suffix, 2);
+            let mut frame = Vec::new();
+            glow.paint(&mut frame, glow.start)?;
+            assert!(String::from_utf8_lossy(&frame).contains(suffix));
+            assert_eq!(glow.used, 6);
+            frame.clear();
+            glow.paint(&mut frame, glow.start + Duration::from_millis(130))?;
+            let rendered = String::from_utf8_lossy(&frame);
+            if rendered.contains("git ") {
+                assert!(rendered.contains(suffix));
+            }
+            for col in 2..=6 {
+                assert!(!rendered.contains(&format!("\x1b[{col}G")));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn idle_frames_and_deadlines() -> io::Result<()> {
         for motion in [Motion::Subtle, Motion::Off, Motion::Ambient, Motion::Fine] {
             let mut glow = Glow::with_palette(motion, false);
@@ -544,11 +654,19 @@ mod tests {
             frame.clear();
             glow.paint(&mut frame, now)?;
             assert_eq!(frame, [0u8; 0]);
-            glow.paint(&mut frame, now + Duration::from_secs(1))?;
-            assert_eq!(
-                glow.deadline().is_some(),
-                matches!(motion, Motion::Ambient | Motion::Fine)
-            );
+            for seconds in [1, 6] {
+                let idle = now + Duration::from_secs(seconds);
+                glow.paint(&mut frame, idle)?;
+                let delay = match motion {
+                    Motion::Fine => Some(66),
+                    Motion::Ambient => Some(125),
+                    _ => None,
+                };
+                assert_eq!(
+                    glow.deadline(),
+                    delay.map(|ms| idle + Duration::from_millis(ms))
+                );
+            }
             if motion == Motion::Off {
                 assert_eq!(frame, [0u8; 0]);
             }

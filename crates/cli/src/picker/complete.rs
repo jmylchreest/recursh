@@ -3,12 +3,13 @@ use recursh_core::{History, display};
 use std::{collections::BTreeSet, path::Path};
 use unicode_width::UnicodeWidthStr;
 
-const FILTERS: [(&str, &str); 6] = [
+const FILTERS: [(&str, &str); 7] = [
     ("since:", "Age or date range"),
     ("duration:", "Run time in ms or with units"),
     ("exit:", "Exit code or range"),
     ("cwd:", "Exact working directory"),
     ("project:", "Project directory"),
+    ("user:", "Username across hosts"),
     ("!", "Exclude a word"),
 ];
 const VALUES: [(&str, &str); 13] = [
@@ -42,6 +43,7 @@ struct Item {
 #[derive(Default)]
 pub struct Completion {
     hosts: Option<Vec<String>>,
+    users: Option<Vec<String>>,
     dirs: Option<Vec<String>>,
     choices: Vec<Item>,
     selected: usize,
@@ -79,6 +81,25 @@ impl Completion {
         self.start = query.len() - token.len();
         if let Some(part) = token.strip_prefix('@') {
             self.host_items(query, part, view, history);
+        } else if let Some(prefix) = token
+            .strip_prefix("user:")
+            .or_else(|| token.strip_prefix("$user:"))
+        {
+            let users = self.users.get_or_insert_with(|| {
+                recorded(
+                    history
+                        .events()
+                        .filter(|e| view.eligible(e))
+                        .filter_map(|e| e.username()),
+                )
+            });
+            for user in users.iter().filter(|name| name.starts_with(prefix)) {
+                self.choices.push(Item {
+                    name: format!("user:{user}"),
+                    description: "Username",
+                    kind: Kind::Value,
+                });
+            }
         } else if let Some(part) = token.strip_prefix('$') {
             for (name, description) in FILTERS {
                 let key = if name == "!" { "exclude" } else { name };
@@ -126,6 +147,7 @@ impl Completion {
 
     pub fn invalidate_history(&mut self) {
         self.hosts = None;
+        self.users = None;
         self.dirs = None;
     }
 
@@ -136,7 +158,7 @@ impl Completion {
                 history
                     .events()
                     .filter(|e| view.eligible(e))
-                    .map(|e| e.host),
+                    .map(|e| e.hostname()),
             )
         });
         for host in hosts

@@ -36,11 +36,20 @@ use std::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+#[derive(PartialEq, Eq)]
+enum QueryState {
+    Editing,
+    Browsing,
+    Completed,
+}
+
 struct Screen {
     #[cfg(test)]
     gallery: Option<demo::Gallery>,
     matcher: Matcher,
+    narrow: crate::filter::Narrow,
     completion: complete::Completion,
+    query_state: QueryState,
     columns: table::Columns,
     tty: File,
     expanded: bool,
@@ -88,16 +97,18 @@ pub fn clip(text: &str, width: u16) -> String {
         .collect()
 }
 impl Screen {
-    fn open(widget: bool) -> Result<Self> {
+    fn open() -> Result<Self> {
         let tty = OpenOptions::new().write(true).open("/dev/tty")?;
         let config = crate::config::Config::load()?;
-        let style = config.style(widget);
+        let style = config.style();
         terminal::enable_raw_mode()?;
         let mut screen = Self {
             #[cfg(test)]
             gallery: demo::Gallery::new(),
+            narrow: crate::filter::Narrow::default(),
             matcher: Matcher::new(config.search.mode, ""),
             completion: complete::Completion::default(),
+            query_state: QueryState::Editing,
             columns: table::Columns::Configured,
             tty,
             expanded: false,
@@ -169,6 +180,22 @@ impl Screen {
         Ok(())
     }
 
+    fn switch_layout(&mut self, cycle: bool) -> Result<()> {
+        if !cycle {
+            return self.toggle();
+        }
+        if self.expanded {
+            self.style = Style::Compact;
+            self.toggle()
+        } else if self.style == Style::Inline {
+            self.toggle()
+        } else {
+            self.clear_preview()?;
+            self.style = Style::Inline;
+            Ok(())
+        }
+    }
+
     fn clear_preview(&mut self) -> Result<()> {
         if self.preview_height > 0 {
             if self.ui.position == Position::Below {
@@ -231,15 +258,50 @@ impl Screen {
         if live.changed()? {
             self.working("Updating history", || live.refresh())?;
             self.completion.invalidate_history();
+            self.narrow = crate::filter::Narrow::default();
         }
         Ok(())
     }
 
+    fn idle(&self, query: &str) -> bool {
+        !self.expanded && self.query_state == QueryState::Editing && query.trim().is_empty()
+    }
+
     fn update_choices(&mut self, query: &str, view: &View, live: &LiveHistory<'_>) {
-        if self.editor.at == query.len() {
+        if self.query_state != QueryState::Completed && self.editor.at == query.len() {
             self.completion.update(query, view, live.history());
         } else {
             self.completion.clear_choices();
+        }
+    }
+
+    fn redraw_clock(
+        &mut self,
+        rows: &[recursh_core::EventRef<'_>],
+        selected: usize,
+    ) -> Result<bool> {
+        let (w, h) = terminal::size()?;
+        #[cfg(test)]
+        if self.gallery.is_some() {
+            return Ok(true);
+        }
+        if self.lines.len() != usize::from(h) || h == 0 {
+            return Ok(true);
+        }
+        let mut frame = Vec::new();
+        self.table(&mut frame, rows, selected, w, h, self.reserved(h))?;
+
+        if !frame.is_empty() {
+            self.position_cursor(&mut frame)?;
+            self.tty.write_all(&frame)?;
+        }
+        Ok(false)
+    }
+    fn adopt_recall(&mut self, hit: Option<&recursh_core::EventRef<'_>>, query: &mut String) {
+        if let Some(cmd) = self.recalled(hit) {
+            cmd.clone_into(query);
+            self.editor.at = query.len();
+            self.query_state = QueryState::Completed;
         }
     }
 
@@ -257,25 +319,27 @@ impl Screen {
                 self.draw(rows, query, *selected, view, all, *confirm)?;
             }
             redraw = true;
-            match wait(self, live, deadline)? {
-                Input::Refresh => break None,
-                Input::Clock if self.expanded => {
-                    let (w, h) = terminal::size()?;
-                    #[cfg(test)]
-                    if self.gallery.is_some() {
-                        continue;
-                    }
-                    if self.lines.len() != usize::from(h) || h == 0 {
-                        continue;
-                    }
-                    let mut frame = Vec::new();
-                    self.table(&mut frame, rows, *selected, w, h, self.reserved(h))?;
-                    redraw = false;
-                    if !frame.is_empty() {
-                        self.position_cursor(&mut frame)?;
-                        self.tty.write_all(&frame)?;
-                    }
+            let mut input = wait(self, live, deadline)?;
+            if let Input::Key(k) = input
+                && !self.completion.active()
+                && movement(k, self.ui.position).is_some()
+            {
+                if self.idle(query) {
+                    self.query_state = QueryState::Browsing;
+                    break None;
                 }
+                if !self.expanded && self.style == Style::Inline {
+                    self.query_state = QueryState::Browsing;
+                }
+                match navigate(k, self.ui.position, selected, rows.len(), confirm)? {
+                    Some(Event::Key(next)) => input = Input::Key(next),
+                    Some(next) => break Some(next),
+                    None => continue,
+                }
+            }
+            match input {
+                Input::Refresh => break None,
+                Input::Clock if self.expanded => redraw = self.redraw_clock(rows, *selected)?,
                 Input::Resize | Input::Clock => {}
                 Input::Paste(text) => break Some(Event::Paste(text)),
                 Input::Key(k)
@@ -288,20 +352,30 @@ impl Screen {
                         && !self.completion.active()
                         && !rows.is_empty() =>
                 {
-                    self.details(&rows[*selected])?;
+                    self.details(&rows[*selected], live)?;
+                    if live.changed()? {
+                        break None;
+                    }
                     *confirm = false;
                 }
                 Input::Key(k) if k.code == KeyCode::F(2) => {
-                    self.settings(rows, query, *selected, view, all)?;
+                    self.settings(rows, query, *selected, view, all, live)?;
+                    if live.changed()? {
+                        break None;
+                    }
                     *confirm = false;
                 }
-                Input::Key(k) if self.editor.move_cursor(query, k) => {
+                Input::Key(k)
+                    if self.recalled(rows.get(*selected)).is_none()
+                        && self.editor.move_cursor(query, k) =>
+                {
                     *confirm = false;
                     self.update_choices(query, view, live);
                 }
                 Input::Key(k) if self.completion.handle(k.code, query) => {}
                 Input::Key(mut k)
-                    if matches!(k.code, KeyCode::Tab | KeyCode::Enter)
+                    if (matches!(k.code, KeyCode::Tab | KeyCode::Enter)
+                        || (k.code == KeyCode::Right && k.modifiers.is_empty()))
                         && self.completion.active() =>
                 {
                     k.code = KeyCode::Tab;
@@ -314,18 +388,54 @@ impl Screen {
                     self.columns.toggle();
                     *confirm = false;
                 }
-                Input::Key(k) => {
-                    match navigate(k, self.ui.position, selected, rows.len(), confirm)? {
-                        None => *confirm = false,
-                        Some(Event::Key(next)) if next.code == KeyCode::Tab => {
-                            self.toggle()?;
-                            *confirm = false;
-                        }
-                        Some(next) => break Some(next),
+                Input::Key(k)
+                    if k.code == KeyCode::BackTab || layout_toggle(k, self.ui.layout_key) =>
+                {
+                    let idle = self.idle(query);
+                    self.switch_layout(k.code == KeyCode::BackTab)?;
+                    *confirm = false;
+                    if idle {
+                        break None;
+                    }
+                    if query.trim().is_empty() {
+                        self.query_state = QueryState::Browsing;
                     }
                 }
+                Input::Key(k) => break Some(Event::Key(k)),
             }
         })
+    }
+    fn results<'a>(
+        &mut self,
+        live: &'a LiveHistory<'_>,
+        view: &View,
+        query: &str,
+        mode: crate::matching::Mode,
+        all: bool,
+    ) -> Result<Vec<recursh_core::EventRef<'a>>> {
+        // Partial filter values are normal while typing. Never select a stale hit.
+        self.update_choices(query, view, live);
+        if self.idle(query) {
+            self.relative = None;
+            return Ok(Vec::new());
+        }
+        // Shell arguments such as @file and !pattern are literal after Tab.
+        let parsed = if self.query_state == QueryState::Completed {
+            view.filters.parse("").map(|mut q| {
+                query.clone_into(&mut q.text);
+                q
+            })
+        } else {
+            view.filters.parse(query)
+        };
+        let relative = parsed.as_ref().is_ok_and(crate::filter::Query::moving);
+        self.matcher = Matcher::new(mode, parsed.as_ref().map_or("", |q| q.text.as_str()));
+        let rows = match parsed {
+            Ok(q) => self.search(live, view, &q, all)?,
+            Err(_) => Vec::new(),
+        };
+        self.relative = relative.then(Instant::now);
+        Ok(rows)
     }
     fn search<'a>(
         &mut self,
@@ -335,13 +445,15 @@ impl Screen {
         all: bool,
     ) -> Result<Vec<recursh_core::EventRef<'a>>> {
         if live.history().len() < 50_000 {
-            return view.results(live.history(), q, &self.matcher, all);
+            return view.narrowed(live.history(), q, &self.matcher, all, &mut self.narrow);
         }
         let matcher = std::mem::take(&mut self.matcher);
+        let mut narrow = std::mem::take(&mut self.narrow);
         let result = self.working("Searching history", || {
-            view.results(live.history(), q, &matcher, all)
+            view.narrowed(live.history(), q, &matcher, all, &mut narrow)
         });
         self.matcher = matcher;
+        self.narrow = narrow;
         result
     }
 
@@ -438,9 +550,20 @@ impl Screen {
         Ok(())
     }
 
+    // Keep the search seed intact while cycling. Materialise the visible
+    // command only when an edit starts, so Ctrl-R can still reach older hits.
+    fn recalled<'a>(&self, hit: Option<&recursh_core::EventRef<'a>>) -> Option<&'a str> {
+        if self.expanded || self.style != Style::Inline || self.query_state != QueryState::Browsing
+        {
+            return None;
+        }
+        let command = hit?.command;
+        (command.len() <= 4096 && !command.chars().any(char::is_control)).then_some(command)
+    }
+
     fn input(
         &self,
-        host: &str,
+        hit: Option<&recursh_core::EventRef<'_>>,
         label: &str,
         query: &str,
         confirm: bool,
@@ -454,8 +577,45 @@ impl Screen {
             let width = warning.width();
             (warning, width)
         } else {
-            prompt_at(&self.ui, host, label, query, self.editor.at, w)
+            let (text, at) = self
+                .recalled(hit)
+                .map_or((query, self.editor.at), |cmd| (cmd, cmd.len()));
+            prompt_at(
+                &self.ui,
+                hit.map_or("", |e| e.hostname()),
+                label,
+                text,
+                at,
+                w,
+            )
         }
+    }
+
+    fn inline_hint(
+        &self,
+        hit: Option<&recursh_core::EventRef<'_>>,
+        query: &str,
+        end: u16,
+        w: u16,
+    ) -> (u16, String, u16) {
+        if self.styled
+            && !query.is_empty()
+            && self.editor.at == query.len()
+            && let Some(rest) = hit.and_then(|e| e.command.strip_prefix(query))
+        {
+            let suffix = clip(rest, w.saturating_sub(end));
+            let cells = u16::try_from(suffix.width()).unwrap_or(w);
+            return (end, dim(suffix, true), cells);
+        }
+        let start = end.saturating_add(2);
+        let (text, cells) = result(
+            hit,
+            w.saturating_sub(start),
+            &self.ui,
+            self.styled,
+            &self.matcher,
+        );
+        (start, text, cells)
     }
 
     fn render(
@@ -473,8 +633,7 @@ impl Screen {
 
         let label = self.scope_prompt(view);
         let hit = rows.get(selected);
-        let (mut input, mut column) =
-            self.input(hit.map_or("", |e| e.host), &label, query, confirm, w);
+        let (mut input, mut column) = self.input(hit, &label, query, confirm, w);
         let (panel, caret) = self.panel(query, &input, confirm, w, h);
         let height = if panel.is_empty() {
             0
@@ -499,6 +658,9 @@ impl Screen {
         let mut frame = Vec::new();
         queue!(frame, Hide)?;
         let mut inline = String::new();
+        let mut cells = 0;
+        let idle = self.idle(query);
+        let mut inline_start = input_end;
         if self.expanded {
             let mut context = if height > 0 { label } else { String::new() };
             if all {
@@ -518,42 +680,34 @@ impl Screen {
                 ));
             }
             self.preview(&mut frame, &menu)?;
+        } else if idle {
+            self.clear_preview()?;
         } else if self.style != Style::Inline && h > 1 {
-            self.preview(
-                &mut frame,
-                &[result(hit, w, &self.ui, self.styled, &self.matcher)],
-            )?;
+            let lines = self.compact_lines(rows, selected, w, h - 1);
+            self.preview(&mut frame, &lines)?;
         } else {
             self.clear_preview()?;
-            if !confirm {
-                inline = result(
-                    hit,
-                    w.saturating_sub(input_end.saturating_add(2)),
-                    &self.ui,
-                    self.styled,
-                    &self.matcher,
-                );
+            if !confirm && self.recalled(hit).is_none() && hit.is_none_or(|e| e.command != query) {
+                (inline_start, inline, cells) = self.inline_hint(hit, query, input_end, w);
             }
         }
         queue!(frame, MoveToColumn(0), Clear(ClearType::CurrentLine))?;
         let row = self.expanded.then_some(self.prompt_y(h));
         if let Some(glow) = &mut self.glow {
-            let bar_width = if inline.is_empty() {
-                w
-            } else {
-                input_end.saturating_add(3)
-            };
             glow.set_padding(
                 row.filter(|_| height > 0)
                     .map(|y| [y - (height - 4), y + 1]),
             );
-            glow.reset(&input, bar_width, row, rows.is_empty(), shared);
+            glow.reset(&input, w, row, !idle && rows.is_empty(), shared);
+            if !inline.is_empty() {
+                glow.inline(inline_start, &inline, cells);
+            }
             glow.paint(&mut frame, Instant::now())?;
         } else {
             frame.extend_from_slice(input.as_bytes());
         }
-        if !inline.is_empty() {
-            queue!(frame, MoveToColumn(input_end + 2))?;
+        if self.glow.is_none() && !inline.is_empty() {
+            queue!(frame, MoveToColumn(inline_start))?;
             frame.extend_from_slice(inline.as_bytes());
         }
         Ok(frame)
@@ -580,7 +734,7 @@ fn footer(left: &str, path: &str, w: u16) -> String {
 
 fn dim(text: String, styled: bool) -> String {
     if styled && !text.is_empty() {
-        format!("\x1b[2m{text}\x1b[0m")
+        format!("\x1b[2m{text}\x1b[22m")
     } else {
         text
     }
@@ -592,21 +746,24 @@ fn result(
     ui: &Ui,
     styled: bool,
     matcher: &Matcher,
-) -> String {
+) -> (String, u16) {
     let Some(e) = hit else {
-        return clip("No matching commands", w);
+        let msg = clip("No matching commands", w);
+        let cells = u16::try_from(msg.width()).unwrap_or(w);
+        return (msg, cells);
     };
     let mut text = clip(e.command, w);
     let width = text.width();
+    let cells = u16::try_from(width).unwrap_or(w);
     if styled {
         text = matcher.highlight(text);
     }
     let label = match ui.context {
-        ContextLabel::None => return text,
-        ContextLabel::Host => clip(e.host, 13),
+        ContextLabel::None => return (text, cells),
+        ContextLabel::Host => clip(e.hostname(), 13),
         ContextLabel::HostAge => format!(
             "{}  {}",
-            clip(e.host, 13),
+            clip(e.hostname(), 13),
             console::age_as(e.start_us, ui.age)
         ),
     };
@@ -614,8 +771,9 @@ fn result(
     if spaces >= 2 {
         text.push_str(&" ".repeat(spaces));
         text.push_str(&dim(label, styled));
+        return (text, w.saturating_sub(1));
     }
-    text
+    (text, cells)
 }
 
 fn prompt_at(ui: &Ui, host: &str, scope: &str, query: &str, at: usize, w: u16) -> (String, usize) {
@@ -696,9 +854,15 @@ fn wait(screen: &mut Screen, live: &LiveHistory<'_>, deadline: &mut Instant) -> 
         }
         if screen.tick.elapsed() >= Duration::from_secs(1) {
             screen.tick = Instant::now();
-            if (screen.expanded
-                && screen.columns == table::Columns::Configured
-                && screen.ui.fields().contains(&crate::config::Column::Age)
+            let fields = if screen.expanded {
+                screen.ui.fields()
+            } else if screen.style != Style::Inline && screen.preview_height > 0 {
+                screen.ui.compact_fields()
+            } else {
+                &[]
+            };
+            if (screen.columns == table::Columns::Configured
+                && fields.contains(&crate::config::Column::Age)
                 && screen.ui.age != crate::config::Age::Iso)
                 || (!screen.expanded && screen.ui.context == ContextLabel::HostAge)
             {
@@ -717,6 +881,21 @@ fn wait(screen: &mut Screen, live: &LiveHistory<'_>, deadline: &mut Instant) -> 
         } else if frame.is_some_and(|at| at <= Instant::now()) {
             screen.animate()?;
         }
+    }
+}
+
+fn layout_toggle(key: event::KeyEvent, binding: crate::config::LayoutKey) -> bool {
+    use crate::config::LayoutKey;
+    if key.code == KeyCode::F(3) && key.modifiers.is_empty() {
+        return true;
+    }
+    let ctrl = key.modifiers == KeyModifiers::CONTROL;
+    match binding {
+        LayoutKey::CtrlSpace => {
+            key.code == KeyCode::Null || (ctrl && key.code == KeyCode::Char(' '))
+        }
+        LayoutKey::CtrlX => ctrl && key.code == KeyCode::Char('x'),
+        LayoutKey::F3 => false,
     }
 }
 
@@ -760,6 +939,9 @@ fn navigate(
     Ok(None)
 }
 
+fn identity(e: &recursh_core::EventRef<'_>) -> (String, String, String) {
+    (e.writer.to_owned(), e.id.to_owned(), e.command.to_owned())
+}
 fn anchor_index(
     rows: &[recursh_core::EventRef<'_>],
     (writer, id, command): (String, String, String),
@@ -807,7 +989,7 @@ pub fn pick(
     exchange: impl Fn() -> Result<Option<std::path::PathBuf>>,
 ) -> Result<Option<String>> {
     ensure!(!widget || !io::stdout().is_terminal(), "use Ctrl-R in Zsh");
-    let mut screen = Screen::open(widget)?;
+    let mut screen = Screen::open()?;
     screen.editor.at = query.len();
     let mut mode = view.mode.unwrap_or(screen.matcher.mode);
     let mut selected = 0usize;
@@ -816,16 +998,7 @@ pub fn pick(
     let mut deadline = Instant::now() + INTERVAL;
     let mut anchor: Option<(String, String, String)> = None;
     loop {
-        // Partial filter values are normal while typing. Never select a stale hit.
-        screen.update_choices(&query, &view, live);
-        let parsed = view.filters.parse(&query);
-        let relative = parsed.as_ref().is_ok_and(crate::filter::Query::moving);
-        screen.matcher = Matcher::new(mode, parsed.as_ref().map_or("", |q| q.text.as_str()));
-        let rows = match parsed {
-            Ok(q) => screen.search(live, &view, &q, all)?,
-            Err(_) => Vec::new(),
-        };
-        screen.relative = relative.then(Instant::now);
+        let rows = screen.results(live, &view, &query, mode, all)?;
         if let Some(previous) = anchor.take() {
             let index = anchor_index(&rows, previous, all);
             confirm &= index.is_some();
@@ -839,7 +1012,11 @@ pub fn pick(
             &mut confirm,
             &mut deadline,
         )?;
+        if key.is_some() {
+            screen.adopt_recall(rows.get(selected), &mut query);
+        }
         if let Some(Event::Paste(text)) = key {
+            screen.query_state = QueryState::Editing;
             screen.editor.paste(&mut query, &text);
             screen.pulse(Pulse::Edit);
             selected = 0;
@@ -847,9 +1024,7 @@ pub fn pick(
             continue;
         }
         let Some(Event::Key(k)) = key else {
-            anchor = rows
-                .get(selected)
-                .map(|e| (e.writer.to_owned(), e.id.to_owned(), e.command.to_owned()));
+            anchor = rows.get(selected).map(identity);
             screen.refresh_history(live)?;
             continue;
         };
@@ -858,9 +1033,16 @@ pub fn pick(
             && k.code == KeyCode::Right
             && k.modifiers.is_empty();
         match (k.code, k.modifiers.contains(KeyModifiers::CONTROL)) {
-            (KeyCode::Tab, _) => {
-                if let Some(global) = screen.completion.accept(&mut query) {
-                    screen.set_scope(live, &mut view, &fixed_host, global, &exchange)?;
+            (KeyCode::Tab, _) | (KeyCode::Right, false) if !edit && k.modifiers.is_empty() => {
+                if screen.completion.active() {
+                    if let Some(global) = screen.completion.accept(&mut query) {
+                        screen.set_scope(live, &mut view, &fixed_host, global, &exchange)?;
+                    }
+                } else if let Some(hit) = rows.get(selected) {
+                    query.clear();
+                    paste_query(&mut query, hit.command);
+                    screen.query_state = QueryState::Completed;
+                    anchor = Some(identity(hit));
                 }
                 screen.editor.at = query.len();
                 screen.pulse(Pulse::Edit);
@@ -898,6 +1080,7 @@ pub fn pick(
             }
             _ if screen.editor.move_cursor(&query, k) => {}
             _ if screen.editor.edit(&mut query, k) => {
+                screen.query_state = QueryState::Editing;
                 screen.pulse(Pulse::Edit);
                 selected = 0;
             }

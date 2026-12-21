@@ -28,9 +28,10 @@ fn event(i: usize, interleaved: bool) -> Event {
         version: "5.9".into(),
         executable: "/bin/zsh".into(),
         physical: None,
+        user: None,
         logical: "/work".into(),
         start_us: i64::try_from(n / 2).unwrap(),
-        duration_us: 123,
+        duration_us: Some(123),
         exit: i32::from(i.is_multiple_of(17)),
     }
 }

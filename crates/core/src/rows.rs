@@ -23,6 +23,24 @@ impl Batch {
     }
 }
 
+/// A borrowed ranking key. Resolve the remaining columns only for displayed
+/// rows or when a filter needs them.
+#[derive(Clone, Copy)]
+pub struct Candidate<'a> {
+    pub writer: &'a str,
+    pub id: &'a str,
+    pub command: &'a str,
+    pub start_us: i64,
+    batch: &'a Batch,
+    index: usize,
+}
+impl<'a> Candidate<'a> {
+    #[must_use]
+    pub fn event(self) -> EventRef<'a> {
+        self.batch.get(self.index)
+    }
+}
+
 type Locations = HashMap<Box<str>, (usize, usize)>;
 
 #[derive(Default)]
@@ -33,6 +51,27 @@ pub struct Rows {
 }
 
 impl Rows {
+    pub fn candidates(&self) -> impl Iterator<Item = Candidate<'_>> {
+        self.batches.iter().flat_map(|batch| {
+            (0..batch.len()).map(move |index| {
+                let (writer, id, command, start_us) = match batch {
+                    Batch::Packed(p) => p.candidate(index),
+                    Batch::Live(rows) => {
+                        let e = rows[index].view();
+                        (e.writer, e.id, e.command, e.start_us)
+                    }
+                };
+                Candidate {
+                    writer,
+                    id,
+                    command,
+                    start_us,
+                    batch,
+                    index,
+                }
+            })
+        })
+    }
     pub fn iter(&self) -> impl Iterator<Item = EventRef<'_>> {
         self.batches
             .iter()

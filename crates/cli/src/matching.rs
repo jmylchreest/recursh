@@ -32,6 +32,7 @@ impl Mode {
 pub struct Matcher {
     pub mode: Mode,
     text: String,
+    words: Vec<String>,
     folded: bool,
 }
 
@@ -41,6 +42,7 @@ impl Matcher {
             mode,
             folded: mode != Mode::Literal && !text.chars().any(char::is_uppercase),
             text: text.to_owned(),
+            words: text.split_whitespace().map(str::to_owned).collect(),
         }
     }
 
@@ -66,7 +68,10 @@ impl Matcher {
             return cmd
                 .as_bytes()
                 .windows(word.len())
-                .position(|s| s.eq_ignore_ascii_case(word.as_bytes()))
+                .position(|s| {
+                    s[0].eq_ignore_ascii_case(&word.as_bytes()[0])
+                        && s[1..].eq_ignore_ascii_case(&word.as_bytes()[1..])
+                })
                 .map(|i| i..i + word.len());
         }
         cmd.char_indices().find_map(|(start, _)| {
@@ -78,6 +83,18 @@ impl Matcher {
     }
 
     fn subsequence(&self, cmd: &str, word: &str, mut hit: impl FnMut(Range<usize>)) -> bool {
+        if cmd.is_ascii() && word.is_ascii() {
+            let mut bytes = cmd.bytes().enumerate();
+            for b in word.bytes() {
+                let Some((i, _)) =
+                    bytes.find(|&(_, x)| b == x || self.folded && b.eq_ignore_ascii_case(&x))
+                else {
+                    return false;
+                };
+                hit(i..i + 1);
+            }
+            return true;
+        }
         let mut chars = cmd.char_indices();
         for c in word.chars() {
             let Some((i, x)) = chars.find(|&(_, x)| self.equal(c, x)) else {
@@ -97,7 +114,7 @@ impl Matcher {
         let mut start = usize::MAX;
         let mut end = 0;
         let mut length = 0;
-        for word in self.text.split_whitespace() {
+        for word in self.words.iter().map(String::as_str) {
             length += word.len();
             if let Some(span) = self.contiguous(cmd, word) {
                 start = start.min(span.start);
@@ -137,7 +154,7 @@ impl Matcher {
             return text;
         }
         let mut marked = vec![false; text.len()];
-        for word in self.text.split_whitespace() {
+        for word in self.words.iter().map(String::as_str) {
             if let Some(span) = self.contiguous(&text, word) {
                 marked[span].fill(true);
             } else if self.mode == Mode::Fuzzy && self.subsequence(&text, word, |_| {}) {

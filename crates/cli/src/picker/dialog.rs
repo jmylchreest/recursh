@@ -79,11 +79,8 @@ fn details(e: &EventRef<'_>, width: u16) -> Vec<Row> {
         ("Started", console::age_as(e.start_us, Age::Iso)),
         (
             "Duration",
-            if known {
-                table::duration(e.duration_us)
-            } else {
-                "unknown".into()
-            },
+            e.duration_us
+                .map_or_else(|| "unknown".into(), table::duration),
         ),
         (
             "Exit",
@@ -93,7 +90,15 @@ fn details(e: &EventRef<'_>, width: u16) -> Vec<Row> {
                 "unknown".into()
             },
         ),
-        ("Hostname", display(e.host)),
+        (
+            "Hostname",
+            if e.hostname().is_empty() {
+                "unknown".into()
+            } else {
+                display(e.hostname())
+            },
+        ),
+        ("User", display(e.username().unwrap_or("unknown"))),
         ("Shell", display(e.shell)),
     ] {
         rows.push(Row::Fact(key.into(), value));
@@ -197,6 +202,87 @@ fn backdrop(frame: &mut Vec<u8>, lines: &[String], w: u16, h: u16) -> Result<()>
 }
 
 impl Screen {
+    // Reserve one row for the prompt and fit every setting when possible.
+    pub(super) fn settings_preview(
+        &mut self,
+        body: &[Row],
+        focus: usize,
+        hint: &str,
+        prompt: &str,
+        (w, h): (u16, u16),
+    ) -> Result<()> {
+        let height = usize::from(h.saturating_sub(1).max(1)).min(body.len() + 2);
+        let width = Dialog::Settings.width(w);
+        let mut lines = Vec::new();
+        let footer = height >= 4;
+        if height >= 3 {
+            lines.push(pair(Dialog::Settings.title(), "Esc", width));
+        }
+        let count = height - lines.len() - usize::from(footer);
+        let first = focus
+            .saturating_sub(count / 2)
+            .min(body.len().saturating_sub(count));
+        for (i, row) in body.iter().enumerate().skip(first).take(count) {
+            let active = i == focus;
+            let text = match row {
+                Row::Option(key, value) => pair(key, value, width.saturating_sub(2)),
+                Row::Section(name) => (*name).to_owned(),
+                _ => String::new(),
+            };
+            let marker = if active { "> " } else { "  " };
+            let line = clip(&format!("{marker}{text}"), width + 1);
+            lines.push(if let Some(g) = &self.glow {
+                let line = format!(
+                    "{line}{}",
+                    " ".repeat(usize::from(width).saturating_sub(line.width()))
+                );
+                if active {
+                    g.selected(&line)
+                } else if matches!(row, Row::Section(_)) {
+                    g.section(&line)
+                } else {
+                    g.band(&line, width + 1)
+                }
+            } else if active && self.styled {
+                format!("\x1b[7m{line}\x1b[0m")
+            } else {
+                line
+            });
+        }
+        if footer {
+            lines.push(clip(hint, width + 1));
+        }
+        if let Some(g) = &self.glow {
+            if height >= 3 {
+                lines[0] = g.band(&lines[0], width + 1);
+            }
+            if footer && let Some(line) = lines.last_mut() {
+                *line = g.band(line, width + 1);
+            }
+        }
+        let mut frame = Vec::new();
+        queue!(frame, Hide)?;
+        if h < 2 {
+            queue!(
+                frame,
+                crossterm::cursor::MoveToColumn(0),
+                Clear(ClearType::CurrentLine)
+            )?;
+            frame.extend_from_slice(lines[0].as_bytes());
+        } else {
+            self.preview(&mut frame, &lines)?;
+            queue!(
+                frame,
+                crossterm::cursor::MoveToColumn(0),
+                Clear(ClearType::CurrentLine)
+            )?;
+            frame.extend_from_slice(prompt.as_bytes());
+        }
+        self.tty.write_all(&frame)?;
+        self.tty.flush()?;
+        Ok(())
+    }
+
     pub(super) fn dialog(
         &mut self,
         mut frame: Vec<u8>,
@@ -308,7 +394,11 @@ impl Screen {
         Ok(())
     }
 
-    pub(super) fn details(&mut self, e: &EventRef<'_>) -> Result<()> {
+    pub(super) fn details(
+        &mut self,
+        e: &EventRef<'_>,
+        live: &super::LiveHistory<'_>,
+    ) -> Result<()> {
         self.clear_image()?;
 
         let mut offset: usize = 0;
@@ -337,7 +427,17 @@ impl Screen {
                     "c Copy command"
                 },
             )?;
-            let Event::Key(k) = event::read()? else {
+            while !event::poll(super::INTERVAL)? {
+                if live.dialog_stale()? {
+                    self.lines.clear();
+                    return Ok(());
+                }
+            }
+            let input = event::read()?;
+            if live.dialog_stale()? {
+                break;
+            }
+            let Event::Key(k) = input else {
                 continue;
             };
             if k.kind == KeyEventKind::Release {

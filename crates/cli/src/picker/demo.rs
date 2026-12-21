@@ -45,10 +45,11 @@ fn preview_picker() -> Result<()> {
                 host: ["atlas", "luna", "cedar"][i % 3].into(),
                 logical: "~/src/recursh".into(),
                 physical: None,
+                user: Some(if i % 4 == 1 { "sam" } else { "alex" }.into()),
                 executable: "zsh".into(),
                 version: "5.9".into(),
                 start_us: now - (i64::try_from(i)? + 1) * 65_000_000,
-                duration_us: 40_000 + u64::try_from(i)? * 135_000,
+                duration_us: Some(40_000 + u64::try_from(i)? * 135_000),
                 exit: i32::from(i == 4),
             },
         )?;
@@ -82,8 +83,10 @@ impl Gallery {
             ("Ambient", Motion::Ambient),
             ("Fine", Motion::Fine),
         ] {
-            let mut ui = Ui::default();
-            ui.motion = motion;
+            let ui = Ui {
+                motion,
+                ..Ui::default()
+            };
             if let Some(glow) = Glow::new(&ui) {
                 effects.push((label, glow));
             }
@@ -107,6 +110,7 @@ impl Gallery {
         view: &View,
         query: &str,
         w: u16,
+        lines: &[String],
     ) -> Result<String> {
         let (input, x) = prompt_at(
             &screen.ui,
@@ -117,14 +121,14 @@ impl Gallery {
             w.saturating_sub(1),
         );
         let col = u16::try_from(input.width())?;
-        let inline = result(
+        let (inline, _) = result(
             hit,
             w.saturating_sub(col + 2),
             &screen.ui,
             false,
             &screen.matcher,
         );
-        let compact = result(hit, w, &screen.ui, screen.styled, &screen.matcher);
+        let compact = lines.join("\r\n");
         let tail = display(&query[screen.editor.at..]);
         let under = tail.graphemes(true).next().unwrap_or(" ");
         let caret = if screen.styled {
@@ -137,7 +141,7 @@ impl Gallery {
             "Inline   plain\r\n{input}  {inline}\r\nCompact   terminal\r\n{compact}\r\n{input}"
         )?;
         let x = u16::try_from(x)?;
-        for y in [1, 4] {
+        for y in [1, 3 + u16::try_from(lines.len())?] {
             queue!(frame, MoveTo(x, y))?;
             frame.extend_from_slice(caret.as_bytes());
         }
@@ -158,16 +162,22 @@ impl Gallery {
         let mut frame = Vec::new();
         queue!(frame, Hide, MoveTo(0, 0), Clear(ClearType::All))?;
         if w < 28 || h < 7 {
-            frame.extend_from_slice(clip("Resize or press Tab", w).as_bytes());
+            frame.extend_from_slice(clip("Resize or press F3", w).as_bytes());
             screen.tty.write_all(&frame)?;
             return Ok(());
         }
         let hit = rows.get(selected);
-        let caret = Self::compact_examples(&mut frame, screen, hit, view, query, w)?;
+        let lines = screen.compact_lines(rows, selected, w, h.saturating_sub(26).max(1));
+        let base = 4 + u16::try_from(lines.len())?;
+        let caret = Self::compact_examples(&mut frame, screen, hit, view, query, w, &lines)?;
         let count = u16::try_from(self.effects.len())?.max(1);
         // Give Fine the last two spare rows in short terminals.
         let small = (16..22).contains(&h) && count == 4;
-        let slot = if small { 2 } else { ((h - 6) / count).min(7) };
+        let slot = if small {
+            2
+        } else {
+            ((h - base - 1) / count).min(7)
+        };
         let bonus = if small { 2 } else { 0 };
         let footer = format!(
             "Match  {}    Results  {}    F2 Setup",
@@ -176,7 +186,7 @@ impl Gallery {
         );
         queue!(
             frame,
-            MoveTo(0, (5 + slot * count + bonus).min(h - 1).max(6))
+            MoveTo(0, (base + slot * count + bonus).min(h - 1).max(base + 1))
         )?;
         frame.extend_from_slice(
             dim(
@@ -189,7 +199,7 @@ impl Gallery {
             .as_bytes(),
         );
         if self.effects.is_empty() || slot < 2 {
-            queue!(frame, MoveTo(0, 5))?;
+            queue!(frame, MoveTo(0, base))?;
             let note = if self.effects.is_empty() {
                 "Aurora needs true colour and NO_COLOR unset"
             } else {
@@ -215,7 +225,7 @@ impl Gallery {
         let mut cursors = Vec::new();
         for (i, (name, glow)) in self.effects.iter_mut().enumerate() {
             let pad = pad || (small && i >= 3);
-            let top = 5 + u16::try_from(i)? * slot;
+            let top = base + u16::try_from(i)? * slot;
             let first = top + 1 + gap + u16::from(pad) + extra;
             let row = first + u16::try_from(previous.len())?;
             let label = if *name == "Fine" {
