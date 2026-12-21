@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+
+case "${1:-help}" in
+  check)
+    cargo fmt --all -- --check
+    cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+    cargo test --locked --workspace --all-features
+    ;;
+  demo)
+    shift
+    exec cargo run --quiet --locked --bin recursh -- recap --demo "$@"
+    ;;
+  shells)
+    for tool in keyctl python3 zsh fish dbus-run-session gnome-keyring-daemon; do
+      command -v "$tool" >/dev/null || { echo "Missing test dependency: $tool" >&2; exit 1; }
+    done
+    cargo build --locked --bin recursh
+    bin="${CARGO_TARGET_DIR:-target}/debug/recursh"
+    export TMPDIR="${TMPDIR:-$PWD/target}"
+    mkdir -p "$TMPDIR"
+    keyctl session - python3 tests/zsh.py "$bin"
+    bash tests/secret-service.sh "$bin"
+    ;;
+  help|-h|--help)
+    echo 'Usage: ./dev <command>
+  check    Check formatting, lint and run the Rust tests
+  demo     Preview synthetic history (accepts --plain, --html or --export)
+  shells   Exercise Zsh, Bash, Fish and a disposable Linux keyring'
+    ;;
+  *)
+    echo "Unknown command: $1. Run ./dev --help." >&2
+    exit 2
+    ;;
+esac

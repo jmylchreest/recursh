@@ -3,3 +3,9 @@
 .env
 .env.*
 !.env.example
+
+# Local history exports and offline credentials
+/*.ndjson
+/recap.html
+/*.recursh
+/*.key

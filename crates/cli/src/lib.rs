@@ -1,0 +1,528 @@
+//! Foreground CLI and noninteractive shell capture.
+mod color;
+mod config;
+mod console;
+#[cfg_attr(target_os = "macos", path = "macos.rs")]
+mod credentials;
+mod filter;
+mod import;
+mod picker;
+mod recap;
+#[cfg(target_os = "linux")]
+mod secret_service;
+mod setup;
+mod sharing;
+mod shells;
+use recursh_store::exchange::Operation;
+
+use anyhow::{Context, Result, ensure};
+use clap::{Args, Parser, Subcommand};
+use recursh_core::{Event, display, paths::Root};
+use recursh_store::{Identity, Key, Store, identifier};
+use std::{
+    env,
+    io::{self, IsTerminal, Read, Write},
+    path::PathBuf,
+};
+use zeroize::Zeroizing;
+
+#[derive(Parser)]
+#[command(
+    name = "recursh",
+    version,
+    about = "Local encrypted shell history. Run without arguments for live search."
+)]
+struct Cli {
+    #[command(subcommand)]
+    action: Option<Action>,
+}
+#[derive(Subcommand)]
+enum Action {
+    #[command(hide = true, name = "__hook")]
+    Hook {
+        #[arg(value_parser=["initialize","capture","select","publish"])]
+        mode: String,
+        #[arg(long, default_value = "zsh")]
+        shell: String,
+    },
+    /// Recap a year of history, or preview with --demo.
+    Recap(recap::Options),
+    /// Find distinct commands containing all literal fragments.
+    Search {
+        /// Keep repeated executions.
+        #[arg(long)]
+        all: bool,
+        /// Open the terminal picker with this query.
+        #[arg(short, long, conflicts_with = "json")]
+        interactive: bool,
+        #[command(flatten)]
+        view: View,
+        #[arg(default_value = "")]
+        query: String,
+    },
+    /// Show individual executions, including repeats.
+    History {
+        #[command(flatten)]
+        view: View,
+    },
+    /// Count executions by exact command.
+    Stats {
+        #[arg(value_parser=["top"])]
+        kind: String,
+        #[command(flatten)]
+        view: View,
+    },
+    /// Import an exported history file into local-only storage.
+    Import(import::Options),
+    /// Print the shell integration for explicit sourcing.
+    Init {
+        #[arg(value_parser=shells::names())]
+        shell: String,
+        /// Register the widget without replacing Ctrl-R.
+        #[arg(long)]
+        no_bind: bool,
+    },
+    /// Unlock the installation for unattended capture.
+    Unlock {
+        /// Initialise a fresh installation with a local passphrase.
+        #[arg(long)]
+        passphrase: bool,
+    },
+    /// Disable unattended access until explicit unlock.
+    Lock,
+    /// Report installation and credential availability.
+    Status {
+        #[arg(short, long)]
+        verbose: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List devices, manage membership and set local names.
+    Devices {
+        #[command(subcommand)]
+        command: Option<sharing::Devices>,
+    },
+    /// Publish encrypted history or check local exchange progress.
+    Sync {
+        /// Show the publication mode and local backlog.
+        #[arg(long,conflicts_with_all=["auto","manual"])]
+        status: bool,
+        /// Enable automatic publication from the current journal end.
+        #[arg(long, conflicts_with = "manual")]
+        auto: bool,
+        /// Publish only when sync is explicitly invoked.
+        #[arg(long)]
+        manual: bool,
+    },
+    /// Write an encrypted snapshot for your offline recovery key.
+    Backup { file: PathBuf },
+    /// Restore a snapshot or exchange directory into a fresh installation.
+    Restore {
+        file: PathBuf,
+        #[arg(long)]
+        recovery_key: Option<PathBuf>,
+    },
+    /// Check local records for sensitive content without printing commands.
+    Audit {
+        #[arg(long)]
+        shared: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Remove one local execution by its full ID.
+    Purge {
+        #[arg(long)]
+        event: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Manage offline recovery keys and snapshots.
+    #[command(subcommand)]
+    Recovery(sharing::Recovery),
+}
+#[derive(Args, Default)]
+struct Scope {
+    /// Search all verified history even when `RECURSH_SCOPE=local`.
+    #[arg(long, conflicts_with = "local")]
+    shared: bool,
+    /// Limit search to this installation and its restored history.
+    #[arg(long)]
+    local: bool,
+}
+#[derive(Args, Default)]
+struct View {
+    #[command(flatten)]
+    filters: filter::Filters,
+    #[command(flatten)]
+    scope: Scope,
+    /// Only include successful executions.
+    #[arg(long)]
+    success: bool,
+    /// Match the recorded hostname exactly.
+    #[arg(long)]
+    host: Option<String>,
+    #[arg(long,default_value_t=20,value_parser=clap::value_parser!(u32).range(1..=10000))]
+    limit: u32,
+    /// Write one JSON record per line.
+    #[arg(long)]
+    json: bool,
+}
+impl Scope {
+    fn global(&self) -> Result<bool> {
+        if self.shared || self.local {
+            return Ok(self.shared);
+        }
+        config::Config::load()?.global()
+    }
+}
+impl View {
+    fn eligible(&self, e: &Event) -> bool {
+        (!self.success || e.exit == 0) && self.host.as_ref().is_none_or(|h| h == &e.host)
+    }
+}
+fn password(prompt: &str) -> Result<Zeroizing<String>> {
+    Ok(Zeroizing::new(rpassword::prompt_password(prompt)?))
+}
+fn activate(store: &Store, id: &Identity, key: &Key) -> Result<()> {
+    let account = id.account();
+    credentials::save(&account, key)
+        .context("key cache unavailable, foreground reads remain available with a passphrase")?;
+    if let Err(e) = store.set_active(id, true) {
+        let _ = credentials::forget(&account);
+        return Err(e.into());
+    }
+    Ok(())
+}
+fn cached(id: &Identity) -> Result<Key> {
+    ensure!(id.active(), "locked");
+    if id.system() {
+        return setup::system_key(id);
+    }
+    credentials::get(&id.account())
+}
+
+fn capture(store: &Store, id: &Identity, shell: &str) -> Result<()> {
+    if env::var_os("RECURSH_PRIVATE").is_some() {
+        return Ok(());
+    }
+    let mut data = String::new();
+    io::stdin()
+        .take(131_073)
+        .read_to_string(&mut data)
+        .context("expected UTF-8 capture")?;
+    ensure!(data.len() <= 131_072, "capture too large");
+    let [
+        command,
+        logical,
+        physical,
+        host,
+        session,
+        version,
+        exe,
+        start,
+        end,
+        status,
+    ]: [&str; 10] = data
+        .split('\0')
+        .collect::<Vec<_>>()
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("invalid capture"))?;
+    let start_us = start.parse::<i64>()?;
+    let duration_us = end
+        .parse::<i64>()?
+        .saturating_sub(start_us)
+        .max(0)
+        .cast_unsigned();
+    let event = Event {
+        writer: id.writer().into(),
+        id: identifier()?,
+        command: command.into(),
+        logical: logical.into(),
+        physical: (!physical.is_empty()).then(|| physical.into()),
+        host: host.into(),
+        session: session.into(),
+        shell: shell.into(),
+        version: version.into(),
+        executable: exe.into(),
+        start_us,
+        duration_us,
+        exit: status.parse()?,
+    };
+    let key = cached(id)?;
+    store.append(id, &key, &event)?;
+    // The capture is durable even when the directory transport is unavailable.
+    if store.publication_due(&key).unwrap_or(false)
+        && let Ok(bin) = env::current_exe()
+    {
+        use std::process::{Command, Stdio};
+        // A short-lived helper rechecks membership and the cursor under the exchange lock.
+        let _child = Command::new(bin)
+            .args(["__hook", "publish"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+    Ok(())
+}
+
+/// # Errors
+/// Reports command, credential, storage and terminal errors to the caller.
+pub fn run() -> Result<()> {
+    let action = Cli::parse().action.unwrap_or_else(|| Action::Search {
+        interactive: io::stdin().is_terminal() && io::stdout().is_terminal(),
+        query: String::new(),
+        all: false,
+        view: View {
+            limit: 20,
+            ..View::default()
+        },
+    });
+    if let Action::Recap(ref opts) = action
+        && opts.demo
+    {
+        return opts.run(None);
+    }
+    let mut out = io::stdout();
+    if let Action::Init { no_bind, shell } = action {
+        let script = shells::script(&shell)?;
+        for line in script
+            .lines()
+            .filter(|line| !no_bind || !shells::binding(line))
+        {
+            writeln!(out, "{line}")?;
+        }
+        return Ok(());
+    }
+    if matches!(&action, Action::Hook{mode,..} if mode=="capture") {
+        // The shell must regain its prompt even if a credential provider stalls.
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            std::process::exit(1);
+        });
+    }
+    let root = Root::State.resolve()?;
+    if let Action::Status { verbose, json } = action {
+        let store = if root.try_exists()? {
+            Some(Store::new(root)?)
+        } else {
+            None
+        };
+        return console::status(store.as_ref(), verbose, json);
+    }
+    let store = Store::new(Root::State.resolve()?)?;
+    if matches!(&action,Action::Hook{mode,..} if mode=="initialize") {
+        return if store.identity().is_ok() {
+            Ok(())
+        } else {
+            setup::initialize(&store, false)
+        };
+    }
+    let id = match store.identity() {
+        Err(recursh_store::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
+            if let Action::Unlock { passphrase } = action {
+                return setup::initialize(&store, passphrase);
+            }
+            anyhow::bail!("source the shell integration or run recursh unlock first")
+        }
+        result => result?,
+    };
+    dispatch(action, &store, &id)
+}
+
+fn dispatch(action: Action, store: &Store, id: &Identity) -> Result<()> {
+    let mut out = io::stdout();
+    match action {
+        Action::Import(opts) => return opts.run(store, id, &cached(id)?),
+        Action::Lock => {
+            store.set_active(id, false)?;
+            if !id.system() && id.active() && credentials::forget(&id.account()).is_err() {
+                writeln!(
+                    io::stderr(),
+                    "Locked. Could not confirm cached key removal."
+                )?;
+            }
+            return Ok(());
+        }
+        Action::Unlock { passphrase } => {
+            ensure!(
+                !passphrase || !id.system(),
+                "already using system credentials"
+            );
+            if id.system() {
+                let key = setup::system_key(id)?;
+                store.provision(id, &key)?;
+                store.set_active(id, true)?;
+                return Ok(());
+            }
+            return activate(
+                store,
+                id,
+                &id.unwrap_key(password("Passphrase: ")?.as_bytes())?,
+            );
+        }
+        Action::Hook {
+            ref mode,
+            ref shell,
+        } if mode == "capture" => return capture(store, id, shell),
+        Action::Hook { ref mode, .. } if mode == "publish" => {
+            return Ok(store.opportunistic(id, &cached(id)?, &Root::Data.resolve()?)?);
+        }
+        Action::Search { .. }
+        | Action::History { .. }
+        | Action::Stats { .. }
+        | Action::Recap(_)
+        | Action::Audit { .. }
+        | Action::Hook { .. } => return read_history(action, store, id),
+        _ => {}
+    }
+    let op = match action {
+        Action::Devices { command } => command.map_or(Operation::Devices, Into::into),
+        Action::Sync { status: true, .. } => Operation::Progress,
+        Action::Sync { auto: true, .. } => Operation::Automatic(true),
+        Action::Sync { manual: true, .. } => Operation::Automatic(false),
+        Action::Sync { .. } => Operation::Sync,
+        Action::Purge { event, dry_run } => Operation::Purge(event, dry_run),
+        Action::Backup { file } => Operation::Backup(file),
+        Action::Restore { file, recovery_key } => {
+            Operation::Restore(sharing::path(recovery_key, "Recovery key file")?, file)
+        }
+        Action::Recovery(cmd) => cmd.operation()?,
+        _ => unreachable!(),
+    };
+    let key = cached(id)?;
+    store.provision(id, &key)?;
+    writeln!(
+        out,
+        "{}",
+        store.exchange(id, &key, &Root::Data.resolve()?, op)?
+    )?;
+    Ok(())
+}
+
+fn read_key(action: &Action, id: &Identity) -> Result<Key> {
+    match cached(id) {
+        Ok(k) => Ok(k),
+        Err(_)
+            if !id.system()
+                && !matches!(action, Action::Hook { .. })
+                && io::stdin().is_terminal() =>
+        {
+            Ok(id.unwrap_key(password("Passphrase (one read): ")?.as_bytes())?)
+        }
+        Err(_) => anyhow::bail!("locked, run recursh unlock"),
+    }
+}
+fn read_history(action: Action, store: &Store, id: &Identity) -> Result<()> {
+    let mut out = io::stdout();
+    let key = read_key(&action, id)?;
+    let shared = match &action {
+        Action::Recap(opts) => opts.scope.global()? && store.enrolled(id, &key)?,
+        Action::Audit { shared, .. } => *shared,
+        Action::Search { view, .. } | Action::History { view } | Action::Stats { view, .. } => {
+            view.scope.global()? && store.enrolled(id, &key)?
+        }
+        _ => Scope::default().global()? && store.enrolled(id, &key)?,
+    };
+    let dir = shared.then(|| Root::Data.resolve()).transpose()?;
+    let mut live =
+        recursh_store::LiveHistory::cached(store, id, &key, dir, Root::Cache.resolve().ok())?;
+    let history = live.history();
+    let check = || store.validate(id);
+    let (mut view, query, all, interactive, widget) = match action {
+        Action::Recap(opts) => return opts.run(Some(history)),
+        Action::Search {
+            view,
+            query,
+            all,
+            interactive,
+        } => (view, query, all, interactive, false),
+        Action::History { view } => (view, String::new(), true, false, false),
+        Action::Hook { .. } => {
+            let mut seed = String::new();
+            io::stdin().take(4097).read_to_string(&mut seed)?;
+            (
+                View {
+                    limit: 10000,
+                    ..View::default()
+                },
+                seed,
+                false,
+                true,
+                true,
+            )
+        }
+        Action::Stats { mut view, .. } => {
+            view.prepare(store, id, &key)?;
+            let q = view.filters.parse("")?;
+            let rows = history.top(view.limit as usize, |e| view.matches(e, &q));
+            check()?;
+            for (command, count) in rows {
+                if view.json {
+                    writeln!(
+                        out,
+                        "{}",
+                        serde_json::json!({"command":command,"count":count})
+                    )?;
+                } else {
+                    writeln!(out, "{count:>6}  {}", display(command))?;
+                }
+            }
+            return Ok(());
+        }
+        Action::Audit { .. } => {
+            return audit(history, store, id);
+        }
+        _ => unreachable!(),
+    };
+    view.prepare(store, id, &key)?;
+    if interactive {
+        view.scope.shared = shared;
+        ensure!(query.len() <= 4096, "initial query too long");
+        if let Some(selection) = picker::pick(&mut live, &view, query, all, widget, || {
+            if store.enrolled(id, &key)? {
+                Ok(Some(Root::Data.resolve()?))
+            } else {
+                Ok(None)
+            }
+        })? {
+            check()?;
+            if widget || !out.is_terminal() {
+                out.write_all(selection.as_bytes())?;
+            } else {
+                writeln!(out, "{}", display(&selection))?;
+            }
+        }
+    } else {
+        let rows = view.results(history, &query, all)?;
+        check()?;
+        for e in rows {
+            if view.json {
+                writeln!(out, "{}", serde_json::to_string(e)?)?;
+            } else {
+                writeln!(out, "{}", console::line(e))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn audit(history: &recursh_core::History, store: &Store, id: &Identity) -> Result<()> {
+    let mut out = io::stdout();
+    let check = || store.validate(id);
+    let mut flagged = 0;
+    for e in history.events() {
+        if e.screen().is_err() {
+            check()?;
+            writeln!(out, "Review  {}  {}", display(&e.writer), display(&e.id))?;
+            flagged += 1;
+        }
+    }
+    check()?;
+    writeln!(
+        out,
+        "Built-in rules   {} checked   {flagged} flagged",
+        history.events().len()
+    )?;
+    Ok(())
+}

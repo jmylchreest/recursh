@@ -1,0 +1,1043 @@
+//! Opt-in directory exchange. Only signed public documents and sealed batches
+//! cross the boundary. The trust anchor and publication cursor stay local.
+use super::{Error, Event, History, Identity, Key, Result, Store, open, random, seal};
+mod admin;
+mod checkpoint;
+pub use admin::Summary;
+mod maintenance;
+use age::{pq, secrecy::ExposeSecret};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use zeroize::Zeroizing;
+
+const MAX_OBJECT: u64 = 32 * 1024 * 1024;
+const BAD: Error = Error::Exchange("invalid or unauthenticated exchange object");
+const MISSING: Error = Error::Exchange("no trusted group, use devices create or devices join");
+const LIMIT: Error = Error::Exchange("exchange object exceeds the size limit");
+const SECRET: &[u8] = b"recursh-device-v1";
+const GROUP: &[u8] = b"recursh-membership-v1";
+const RESTORED: &[u8] = b"recursh-restored-v1";
+
+fn now() -> Result<u64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| BAD)?
+        .as_secs())
+}
+fn encode<T: Serialize + ?Sized>(v: &T) -> Result<Vec<u8>> {
+    serde_json::to_vec(v).map_err(|_| BAD)
+}
+fn decode<T: DeserializeOwned>(v: &[u8]) -> Result<T> {
+    serde_json::from_slice(v).map_err(|_| BAD)
+}
+fn digest(v: &[u8]) -> String {
+    hex::encode(Sha256::digest(v))
+}
+fn read(path: &Path) -> Result<Vec<u8>> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(BAD);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_OBJECT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_OBJECT {
+        return Err(LIMIT);
+    }
+    Ok(bytes)
+}
+fn publish(path: &Path, data: &[u8]) -> Result<()> {
+    if data.len() as u64 > MAX_OBJECT {
+        return Err(LIMIT);
+    }
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    tmp.write_all(data)?;
+    tmp.as_file().sync_all()?;
+    if let Err(e) = tmp.persist_noclobber(path)
+        && (e.error.kind() != std::io::ErrorKind::AlreadyExists || read(path)? != data)
+    {
+        return Err(e.error.into());
+    }
+    File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
+struct Public {
+    writer: String,
+    signing: [u8; 32],
+    recipient: String,
+}
+impl Public {
+    fn fingerprint(&self) -> Result<String> {
+        Ok(digest(&encode(self)?))
+    }
+    fn recipient(&self) -> Result<pq::Recipient> {
+        self.recipient.parse().map_err(|_| BAD)
+    }
+    fn verify(&self, message: &[u8], signature: &[u8]) -> Result<()> {
+        VerifyingKey::from_bytes(&self.signing)
+            .map_err(|_| BAD)?
+            .verify_strict(message, &Signature::from_slice(signature).map_err(|_| BAD)?)
+            .map_err(|_| BAD)
+    }
+}
+
+struct Device {
+    signing: SigningKey,
+    recipient: pq::Identity,
+    public: Public,
+}
+impl Device {
+    fn new(writer: &str, signing: SigningKey, recipient: pq::Identity) -> Self {
+        let public = Public {
+            writer: writer.into(),
+            signing: signing.verifying_key().to_bytes(),
+            recipient: recipient.to_public().to_string(),
+        };
+        Self {
+            signing,
+            recipient,
+            public,
+        }
+    }
+    fn save(&self, store: &Store, key: &Key) -> Result<()> {
+        let mut raw = Zeroizing::new(self.signing.to_bytes().to_vec());
+        raw.extend_from_slice(self.recipient.to_string().expose_secret().as_bytes());
+        store.replace("device", &seal(key, SECRET, &raw)?)
+    }
+    fn load(store: &Store, id: &Identity, key: &Key) -> Result<Self> {
+        let raw = open(key, SECRET, &read(&store.0.join("device"))?)?;
+        let (seed, secret) = raw.split_at_checked(32).ok_or(BAD)?;
+        Ok(Self::new(
+            id.writer(),
+            SigningKey::from_bytes(seed.try_into().map_err(|_| BAD)?),
+            std::str::from_utf8(secret)
+                .map_err(|_| BAD)?
+                .parse()
+                .map_err(|_| BAD)?,
+        ))
+    }
+    fn sign<T: Serialize>(&self, body: T) -> Result<Signed<T>> {
+        let signature = hex::encode(self.signing.sign(&encode(&body)?).to_bytes());
+        Ok(Signed { body, signature })
+    }
+}
+#[derive(Serialize, Deserialize)]
+struct Signed<T> {
+    body: T,
+    signature: String,
+}
+impl<T: Serialize> Signed<T> {
+    fn verify(&self, signer: &Public) -> Result<()> {
+        signer.verify(
+            &encode(&self.body)?,
+            &hex::decode(&self.signature).map_err(|_| BAD)?,
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Roster {
+    owner: String,
+    members: Vec<Public>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    removed: Vec<(usize, String)>,
+}
+impl Roster {
+    const fn revision(&self) -> usize {
+        self.members.len() + self.removed.len()
+    }
+    fn active(&self, p: &Public) -> bool {
+        !self.removed.iter().any(|(_, writer)| writer == &p.writer)
+    }
+    const fn size(&self) -> usize {
+        self.members.len() - self.removed.len()
+    }
+
+    fn validate(&self) -> Result<()> {
+        if self.members.is_empty() || self.members[0].fingerprint()? != self.owner {
+            return Err(BAD);
+        }
+        let mut last = 0;
+        let mut seen = HashSet::new();
+        for (count, writer) in &self.removed {
+            if *count < last
+                || !seen.insert(writer)
+                || !self
+                    .members
+                    .get(1..*count)
+                    .is_some_and(|m| m.iter().any(|p| &p.writer == writer))
+            {
+                return Err(BAD);
+            }
+            last = *count;
+        }
+        let mut writers = HashSet::new();
+        let mut signing = HashSet::new();
+        let mut recipients = HashSet::new();
+        for p in &self.members {
+            if p.writer.len() != 32
+                || !p.writer.bytes().all(|b| b.is_ascii_hexdigit())
+                || !writers.insert(&p.writer)
+                || !signing.insert(p.signing)
+                || !recipients.insert(&p.recipient)
+            {
+                return Err(BAD);
+            }
+            p.recipient()?;
+        }
+        Ok(())
+    }
+    fn hash(&self) -> Result<String> {
+        Ok(digest(&encode(self)?))
+    }
+    // Every accepted roster is a prefix. Hash each member once, closing the
+    // JSON array on a cloned digest to preserve existing signed batch IDs.
+    fn versions(&self, device: &Public) -> Result<HashMap<String, usize>> {
+        let joined = self
+            .members
+            .iter()
+            .position(|p| p == device)
+            .ok_or(MISSING)?;
+        let empty = encode(&Self {
+            owner: self.owner.clone(),
+            members: Vec::new(),
+            removed: vec![],
+        })?;
+        let mut prefix = Sha256::new();
+        prefix.update(empty.strip_suffix(b"]}").ok_or(BAD)?);
+        let mut versions = HashMap::new();
+        let mut removed = 0;
+        for (i, member) in self.members.iter().enumerate() {
+            if i > 0 {
+                prefix.update(b",");
+            }
+            prefix.update(encode(member)?);
+            loop {
+                if i >= joined {
+                    let mut hash = prefix.clone();
+                    hash.update(b"]");
+                    if removed > 0 {
+                        hash.update(br#","removed":"#);
+                        hash.update(encode(&self.removed[..removed])?);
+                    }
+                    versions.insert(hex::encode(hash.chain_update(b"}").finalize()), i + 1);
+                }
+                if self
+                    .removed
+                    .get(removed)
+                    .is_none_or(|(count, _)| *count != i + 1)
+                {
+                    break;
+                }
+                removed += 1;
+            }
+        }
+        Ok(versions)
+    }
+    fn path(&self, dir: &Path) -> PathBuf {
+        dir.join(format!("{}-{}.roster", self.owner, self.revision()))
+    }
+    fn publish(&self, dir: &Path, device: &Device) -> Result<()> {
+        self.validate()?;
+        publish(&self.path(dir), &encode(&device.sign(self)?)?)
+    }
+    fn latest(dir: &Path, owner: &str, pinned: Option<&Self>) -> Result<Self> {
+        check_pin(owner)?;
+        let mut current = pinned.cloned();
+        if let Some(old) = &current {
+            let signed: Signed<Self> = decode(&read(&old.path(dir))?)?;
+            signed.verify(&old.members[0])?;
+            if signed.body.hash()? != old.hash()? {
+                return Err(BAD);
+            }
+        }
+        loop {
+            let count = current.as_ref().map_or(1, |r| r.revision() + 1);
+            let path = dir.join(format!("{owner}-{count}.roster"));
+            if !path.try_exists()? {
+                break;
+            }
+            let signed: Signed<Self> = decode(&read(&path)?)?;
+            let r = &signed.body;
+            if r.owner != owner
+                || r.members.is_empty()
+                || r.revision() != count
+                || current.as_ref().is_some_and(|old| {
+                    !r.members.starts_with(&old.members)
+                        || !r.removed.starts_with(&old.removed)
+                        || r.removed
+                            .get(old.removed.len())
+                            .is_some_and(|(n, _)| *n != old.members.len())
+                })
+            {
+                return Err(BAD);
+            }
+            if r.members[0].fingerprint()? != owner {
+                return Err(BAD);
+            }
+            signed.verify(&r.members[0])?;
+            r.validate()?;
+            current = Some(signed.body);
+        }
+        current.ok_or(MISSING)
+    }
+}
+fn check_pin(pin: &str) -> Result<()> {
+    if pin.len() != 64 || !pin.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(Error::Exchange(
+            "compare full device fingerprints on both screens",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize)]
+struct Request {
+    roster: String,
+    member: Public,
+    expires: u64,
+    nonce: String,
+}
+#[derive(Serialize, Deserialize)]
+struct Group {
+    roster: Roster,
+    offset: u64,
+    #[serde(default)]
+    automatic: bool,
+    #[serde(default)]
+    last_sync: Option<u64>,
+}
+#[derive(Serialize, Deserialize)]
+struct Batch {
+    recovery: Option<String>,
+    roster: String,
+    writer: String,
+    ciphertext: String,
+}
+#[derive(Serialize, Deserialize)]
+struct Kit {
+    device: Public,
+    secret: String,
+}
+impl Drop for Kit {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.secret);
+    }
+}
+
+pub enum Operation {
+    Devices,
+    CreateGroup,
+    Join(String),
+    Approve(String),
+    Info(Option<String>),
+    Rename(Option<String>, String),
+    Pending,
+    Revoke(String),
+    Visibility(String, bool),
+    Progress,
+    Automatic(bool),
+    Tick,
+    Purge(String, bool),
+    CheckKey(PathBuf),
+    Sync,
+    Create(PathBuf),
+    Backup(PathBuf),
+    Verify(PathBuf, PathBuf),
+    Restore(PathBuf, PathBuf),
+}
+
+impl Store {
+    /// Provision signing and decryption identities on the first unlocked use.
+    /// # Errors
+    /// Rejects stale credentials or damaged private state.
+    pub fn provision(&self, id: &Identity, key: &Key) -> Result<()> {
+        let _lock = self.exclusive()?;
+        self.validate(id)?;
+        self.end(key)?;
+        if self.0.join("device").try_exists()? {
+            Device::load(self, id, key)?;
+        } else {
+            if self.0.join("group").try_exists()? {
+                return Err(BAD);
+            }
+            Device::new(
+                id.writer(),
+                SigningKey::from_bytes(&random()?),
+                pq::Identity::generate(),
+            )
+            .save(self, key)?;
+        }
+        Ok(())
+    }
+    /// Whether the pinned group includes this installation as an active member.
+    /// # Errors
+    /// Rejects unreadable local membership state.
+    pub fn enrolled(&self, id: &Identity, key: &Key) -> Result<bool> {
+        self.validate(id)?;
+        Ok(self.group(key)?.is_some_and(|g| {
+            g.roster
+                .members
+                .iter()
+                .any(|p| p.writer == id.writer() && g.roster.active(p))
+        }))
+    }
+    /// Resolve a local alias or fingerprint against pinned device identities.
+    /// # Errors
+    /// Rejects unknown and ambiguous devices.
+    pub fn writer_for(&self, id: &Identity, key: &Key, name: &str) -> Result<String> {
+        self.validate(id)?;
+        let session = Session {
+            store: self,
+            id,
+            key,
+            device: Device::load(self, id, key)?,
+            dir: PathBuf::new(),
+        };
+        Ok(session
+            .resolve(self.group(key)?.as_ref(), Some(name))?
+            .writer
+            .clone())
+    }
+    fn group(&self, key: &Key) -> Result<Option<Group>> {
+        let path = self.0.join("group");
+        if !path.try_exists()? {
+            return Ok(None);
+        }
+        Ok(Some(decode(&open(key, GROUP, &read(&path)?)?)?))
+    }
+    fn save_group(&self, key: &Key, group: &Group) -> Result<()> {
+        let data = seal(key, GROUP, &encode(group)?)?;
+        if data.len() as u64 > MAX_OBJECT {
+            return Err(LIMIT);
+        }
+        self.replace("group", &data)
+    }
+    pub(super) fn restored(&self, key: &Key, history: &mut History) -> Result<()> {
+        let path = self.0.join("restored");
+        if path.try_exists()? {
+            let events: Vec<Event> = decode(&open(key, RESTORED, &read(&path)?)?)?;
+            for event in events {
+                history.insert(event)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn batch(
+    device: &Device,
+    roster: String,
+    events: &[Event],
+    recipients: &[pq::Recipient],
+    recovery: Option<&pq::Recipient>,
+) -> Result<Vec<u8>> {
+    let encryptor = age::Encryptor::with_recipients(
+        recipients
+            .iter()
+            .chain(recovery)
+            .map(|r| r as &dyn age::Recipient),
+    )
+    .map_err(|_| BAD)?;
+    let mut ciphertext = Vec::new();
+    let mut stream = encryptor.wrap_output(&mut ciphertext)?;
+    serde_json::to_writer(&mut stream, events).map_err(|_| BAD)?;
+    stream.finish()?;
+    let signed = device.sign(Batch {
+        recovery: recovery.map(|r| digest(r.to_string().as_bytes())),
+        roster,
+        writer: device.public.writer.clone(),
+        ciphertext: hex::encode(ciphertext),
+    })?;
+    encode(&signed)
+}
+
+fn unpack(signed: &Signed<Batch>, sender: &Public, recipient: &pq::Identity) -> Result<Vec<Event>> {
+    signed.verify(sender)?;
+    if signed.body.writer != sender.writer {
+        return Err(BAD);
+    }
+    let encrypted = hex::decode(&signed.body.ciphertext).map_err(|_| BAD)?;
+    let data = Zeroizing::new(age::decrypt(recipient, &encrypted).map_err(|_| BAD)?);
+    let events: Vec<Event> = decode(&data)?;
+    for e in &events {
+        if e.writer != sender.writer
+            || e.id.len() != 32
+            || !e.id.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(BAD);
+        }
+        e.screen()?;
+    }
+    Ok(events)
+}
+
+fn private_destination(file: &Path, dir: &Path, state: &Path) -> Result<()> {
+    let parent = file
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .canonicalize()?;
+    if parent.starts_with(dir) || parent.starts_with(state) || file.try_exists()? {
+        return Err(Error::Exchange(
+            "choose a new offline file outside Recursh state and exchange directories",
+        ));
+    }
+    Ok(())
+}
+fn kit_read(file: &Path) -> Result<Kit> {
+    if file.symlink_metadata()?.permissions().mode() & 0o077 != 0 {
+        return Err(Error::Exchange("recovery key must be private (chmod 600)"));
+    }
+    let bytes = Zeroizing::new(read(file)?);
+    decode(&bytes)
+}
+
+struct Session<'a> {
+    store: &'a Store,
+    id: &'a Identity,
+    key: &'a Key,
+    dir: PathBuf,
+    device: Device,
+}
+impl Session<'_> {
+    fn cursor(&self, roster: Roster) -> Result<Group> {
+        Ok(Group {
+            roster,
+            offset: self.store.end(self.key)?,
+            automatic: self.store.group(self.key)?.is_none_or(|g| g.automatic),
+            last_sync: None,
+        })
+    }
+    fn commit(&self, group: &Group) -> Result<()> {
+        self.store.validate(self.id)?;
+        self.store.save_group(self.key, group)
+    }
+    fn invite(&self, owner: &str, previous: Option<&Group>) -> Result<String> {
+        if let Some(g) = previous
+            && (g.roster.owner != owner || g.roster.members.contains(&self.device.public))
+        {
+            return Err(Error::Changed);
+        }
+        let roster = Roster::latest(&self.dir, owner, previous.map(|g| &g.roster))?;
+        if roster.members.contains(&self.device.public) {
+            return Err(Error::Exchange("already approved, run sync"));
+        }
+        let request = Request {
+            roster: roster.hash()?,
+            member: self.device.public.clone(),
+            expires: now()? + 86400,
+            nonce: super::identifier()?,
+        };
+        let pin = self.device.public.fingerprint()?;
+        let path = self.dir.join(format!("{pin}-{}.request", request.roster));
+        let signed = self.device.sign(request)?;
+        let group = self.cursor(roster)?;
+        self.commit(&group)?;
+        let data = encode(&signed)?;
+        if path.try_exists()? {
+            let old: Signed<Request> = decode(&read(&path)?)?;
+            old.verify(&self.device.public)?;
+            if old.body.expires < now()? {
+                fs::remove_file(&path)?;
+            }
+        }
+        if !path.try_exists()? {
+            publish(&path, &data)?;
+        }
+        Ok(format!(
+            "Compare this fingerprint on the owner before pairing: {pin}"
+        ))
+    }
+    fn pair(&self, pin: &str, group: &Group) -> Result<String> {
+        check_pin(pin)?;
+        let mut roster = Roster::latest(&self.dir, &group.roster.owner, Some(&group.roster))?;
+        if roster.members[0] != self.device.public {
+            return Err(Error::Exchange("only the owner may approve devices"));
+        }
+        let hash = roster.hash()?;
+        let req: Signed<Request> = decode(&read(&self.dir.join(format!("{pin}-{hash}.request")))?)?;
+        let request = &req.body;
+        req.verify(&request.member)?;
+        if request.member.fingerprint()? != pin
+            || request.roster != hash
+            || request.expires < now()?
+            || request.expires > now()? + 86400
+        {
+            return Err(BAD);
+        }
+        roster.members.push(request.member.clone());
+        let next = self.cursor(roster)?;
+        self.store.validate(self.id)?;
+        next.roster.publish(&self.dir, &self.device)?;
+        self.commit(&next)?;
+        self.list(Some(&next))
+    }
+
+    fn sync(&self, mut group: Group) -> Result<String> {
+        let roster = Roster::latest(&self.dir, &group.roster.owner, Some(&group.roster))?;
+        if !roster.members.contains(&self.device.public) {
+            return Err(Error::Exchange("waiting for owner approval"));
+        }
+        if !roster.active(&self.device.public) {
+            group.roster = roster;
+            group.automatic = false;
+            self.commit(&group)?;
+            return Err(Error::Exchange("membership revoked"));
+        }
+        if roster.removed.len() > group.roster.removed.len() {
+            self.reseal(&roster, None)?;
+        }
+        if roster.members.len() != group.roster.members.len() {
+            // A wider audience must never receive an earlier unpublished backlog.
+            group = self.cursor(roster)?;
+            self.commit(&group)?;
+            return Ok("Membership updated. Only future executions will be shared.".into());
+        }
+        group.roster = roster.clone();
+        group.last_sync = Some(now()?);
+        let end = self.store.end(self.key)?;
+        let mut events = Vec::new();
+        self.store.visit(self.key, group.offset, end, |e| {
+            e.screen()?;
+            events.push(e);
+            Ok(())
+        })?;
+        if events.is_empty() {
+            self.checkpoint(&roster, &HashSet::new(), &[])?;
+            group.offset = end;
+            self.commit(&group)?;
+            return Ok("No new local executions".into());
+        }
+        let recipients = roster
+            .members
+            .iter()
+            .filter(|p| roster.active(p))
+            .map(Public::recipient)
+            .collect::<Result<Vec<_>>>()?;
+        let hash = roster.hash()?;
+        let recovery = if self.store.0.join("recovery").try_exists()? {
+            Some(self.recovery_recipient()?)
+        } else {
+            None
+        };
+        let mut published = vec![];
+        for chunk in events.chunks(12) {
+            let data = batch(
+                &self.device,
+                hash.clone(),
+                chunk,
+                &recipients,
+                recovery.as_ref(),
+            )?;
+            published.push(digest(&data));
+            self.store.validate(self.id)?;
+            publish(
+                &self
+                    .dir
+                    .join(format!("{}-{}.batch", roster.owner, digest(&data))),
+                &data,
+            )?;
+        }
+        self.checkpoint(&roster, &HashSet::new(), &published)?;
+        group.offset = end;
+        self.commit(&group)?;
+        Ok(format!(
+            "Published {} executions for {} devices",
+            events.len(),
+            recipients.len()
+        ))
+    }
+
+    fn include(&self, history: &mut History) -> Result<()> {
+        let group = self.store.group(self.key)?.ok_or(MISSING)?;
+        let roster = Roster::latest(&self.dir, &group.roster.owner, Some(&group.roster))?;
+        if !roster.active(&self.device.public) {
+            return Err(Error::Exchange("membership revoked"));
+        }
+        let excluded = self.excluded()?;
+        let sources = self.verified_sources(&roster, &excluded)?;
+        let purged = self.purged(&roster)?;
+        let versions = roster.versions(&self.device.public)?;
+        let prefix = format!("{}-", roster.owner);
+        for entry in fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(hash) = name
+                .to_str()
+                .and_then(|s| s.strip_prefix(&prefix))
+                .and_then(|s| s.strip_suffix(".batch"))
+            else {
+                continue;
+            };
+            let data = read(&entry.path())?;
+            if digest(&data) != hash {
+                return Err(BAD);
+            }
+            let signed: Signed<Batch> = decode(&data)?;
+            let Some(&count) = versions.get(&signed.body.roster) else {
+                continue;
+            };
+            let sender = roster.members[..count]
+                .iter()
+                .find(|p| p.writer == signed.body.writer)
+                .ok_or(BAD)?;
+            if excluded.contains(&sender.writer)
+                || !roster.active(sender)
+                || sources
+                    .get(&sender.writer)
+                    .is_some_and(|set| !set.contains(hash))
+            {
+                continue;
+            }
+            for event in unpack(&signed, sender, &self.device.recipient)? {
+                if sender != &self.device.public
+                    && !purged.contains(&(event.writer.clone(), event.id.clone()))
+                {
+                    history.insert(event)?;
+                }
+            }
+        }
+        self.store.validate(self.id)
+    }
+
+    fn create(&self, file: &Path) -> Result<String> {
+        private_destination(file, &self.dir, &self.store.0.canonicalize()?)?;
+        if self.store.0.join("recovery").try_exists()? {
+            return Err(Error::Exchange("recovery recipient already configured"));
+        }
+        let key = pq::Identity::generate();
+        let kit = Kit {
+            device: self.device.public.clone(),
+            secret: key.to_string().expose_secret().into(),
+        };
+        publish(file, &Zeroizing::new(encode(&kit)?))?;
+        let checked = kit_read(file)?
+            .secret
+            .parse::<pq::Identity>()
+            .map_err(|_| BAD)?;
+        if checked.to_public().to_string() != key.to_public().to_string() {
+            return Err(BAD);
+        }
+        self.store.replace(
+            "recovery",
+            &seal(
+                self.key,
+                b"recovery-v1",
+                key.to_public().to_string().as_bytes(),
+            )?,
+        )?;
+        Ok("Offline recovery key created. Create and verify a separate encrypted backup.".into())
+    }
+    fn recovery_recipient(&self) -> Result<pq::Recipient> {
+        let recipient = open(
+            self.key,
+            b"recovery-v1",
+            &read(&self.store.0.join("recovery"))?,
+        )?;
+        std::str::from_utf8(&recipient)
+            .map_err(|_| BAD)?
+            .parse()
+            .map_err(|_| BAD)
+    }
+    fn backup(&self, file: &Path) -> Result<String> {
+        let recipient = self.recovery_recipient()?;
+        let mut events = Vec::new();
+        self.store
+            .visit(self.key, 0, self.store.end(self.key)?, |e| {
+                events.push(e);
+                Ok(())
+            })?;
+        let data = batch(
+            &self.device,
+            "backup-v1".into(),
+            &events,
+            &[recipient],
+            None,
+        )?;
+        self.store.validate(self.id)?;
+        publish(file, &data)?;
+        Ok(format!("Backed up {} local executions", events.len()))
+    }
+    fn recover_batches(dir: &Path, device: &Public, secret: &pq::Identity) -> Result<Vec<Event>> {
+        let pin = digest(secret.to_public().to_string().as_bytes());
+        let mut unique = std::collections::BTreeMap::new();
+        let mut size = 0;
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.extension().is_none_or(|s| s != "batch") {
+                continue;
+            }
+            let signed: Signed<Batch> = decode(&read(&path)?)?;
+            if signed.body.writer != device.writer || signed.body.recovery.as_ref() != Some(&pin) {
+                continue;
+            }
+            for event in unpack(&signed, device, secret)? {
+                if let Some(old) = unique.get(&event.id) {
+                    if old != &event {
+                        return Err(BAD);
+                    }
+                    continue;
+                }
+                size += encode(&event)?.len() + 1;
+                if size > 32 * 1024 * 1024 - 32 {
+                    return Err(LIMIT);
+                }
+                unique.insert(event.id.clone(), event);
+            }
+        }
+        if unique.is_empty() {
+            return Err(Error::Exchange("no matching recoverable batches"));
+        }
+        Ok(unique.into_values().collect())
+    }
+
+    fn recover(&self, file: &Path, backup: &Path, restore: bool) -> Result<String> {
+        let kit = kit_read(file)?;
+        let secret = kit.secret.parse::<pq::Identity>().map_err(|_| BAD)?;
+        let mut events = if backup.is_dir() {
+            Self::recover_batches(backup, &kit.device, &secret)?
+        } else {
+            let signed: Signed<Batch> = decode(&read(backup)?)?;
+            if signed.body.roster != "backup-v1" {
+                return Err(BAD);
+            }
+            unpack(&signed, &kit.device, &secret)?
+        };
+        let deletions = self.recovery_deletions(backup, &kit.device)?;
+        let before = events.len();
+        events.retain(|e| !deletions.contains(&e.id));
+        let suppressed = before - events.len();
+        let mut history = History::default();
+        for event in &events {
+            history.insert(event.clone())?;
+        }
+        if restore {
+            if self.device.public.writer == kit.device.writer
+                || self.store.0.join("restored").try_exists()?
+            {
+                return Err(Error::Exchange(
+                    "restore requires a different installation without a previous restore",
+                ));
+            }
+            let raw = Zeroizing::new(encode(&events)?);
+            if raw.len() as u64 + 28 > MAX_OBJECT {
+                return Err(LIMIT);
+            }
+            self.store.validate(self.id)?;
+            self.store
+                .replace("restored", &seal(self.key, RESTORED, &raw)?)?;
+        }
+        Ok(format!(
+            "{} {} executions from {}   {suppressed} suppressed by signed deletions",
+            if restore { "Restored" } else { "Verified" },
+            events.len(),
+            kit.device.fingerprint()?
+        ))
+    }
+}
+
+impl Store {
+    fn session<'a>(&'a self, id: &'a Identity, key: &'a Key, dir: &Path) -> Result<Session<'a>> {
+        self.validate(id)?;
+        let device = Device::load(self, id, key)?;
+        fs::create_dir_all(dir)?;
+        let dir = dir.canonicalize()?;
+        let private = self.0.canonicalize()?;
+        if dir.starts_with(&private) || private.starts_with(&dir) {
+            return Err(Error::Exchange(
+                "state and exchange directories must be separate",
+            ));
+        }
+        Ok(Session {
+            store: self,
+            id,
+            key,
+            dir,
+            device,
+        })
+    }
+
+    /// Execute an explicit exchange or offline recovery operation.
+    /// # Errors
+    /// Rejects untrusted objects, conflicting membership or unavailable storage.
+    pub fn exchange(&self, id: &Identity, key: &Key, dir: &Path, op: Operation) -> Result<String> {
+        let lock = self.local_file("exchange-lock", true)?;
+        if matches!(op, Operation::Tick) {
+            lock.try_lock().map_err(|_| Error::Busy)?;
+        } else {
+            // Explicit foreground operations wait for an in-flight background flush.
+            lock.lock()?;
+        }
+        let group = self.group(key)?;
+        let local = matches!(
+            op,
+            Operation::Progress
+                | Operation::Visibility(..)
+                | Operation::Devices
+                | Operation::Info(_)
+                | Operation::Rename(..)
+                | Operation::CheckKey(_)
+                | Operation::Backup(_)
+                | Operation::Restore(..)
+                | Operation::Verify(..)
+                | Operation::Automatic(_)
+        ) || (group.is_none() && matches!(op, Operation::Purge(..)));
+        let s = if local {
+            self.validate(id)?;
+            Session {
+                store: self,
+                id,
+                key,
+                dir: dir.to_owned(),
+                device: Device::load(self, id, key)?,
+            }
+        } else {
+            self.session(id, key, dir)?
+        };
+        match op {
+            Operation::Visibility(pin, visible) => {
+                s.visibility(&group.ok_or(MISSING)?, &pin, visible)
+            }
+            Operation::Info(pin) => s.info(group.as_ref(), pin.as_deref()),
+            Operation::Rename(pin, name) => s.rename(group.as_ref(), pin.as_deref(), &name),
+            Operation::Pending => s.pending(&group.ok_or(MISSING)?),
+            Operation::Revoke(pin) => s.revoke(group.ok_or(MISSING)?, &pin),
+            Operation::Purge(event, dry) => s.purge(group.as_ref(), &event, dry),
+            Operation::CheckKey(path) => s.check_key(&path),
+            Operation::Progress => Ok(self.summary(id, key)?.progress()),
+            Operation::Automatic(auto) => {
+                let mut g = group.ok_or(MISSING)?;
+                if auto && !g.automatic {
+                    g.offset = self.end(key)?;
+                    g.last_sync = None;
+                }
+                g.automatic = auto;
+                s.commit(&g)?;
+                Ok(self.summary(id, key)?.progress())
+            }
+            Operation::Tick => {
+                let g = group.ok_or(MISSING)?;
+                if g.due()? {
+                    s.sync(g)
+                } else {
+                    Ok(String::new())
+                }
+            }
+            Operation::Devices => s.list(group.as_ref()),
+            Operation::CreateGroup => {
+                if group.is_some() {
+                    return Err(Error::Changed);
+                }
+                let owner = s.device.public.fingerprint()?;
+                let roster = Roster {
+                    owner,
+                    members: vec![s.device.public.clone()],
+                    removed: vec![],
+                };
+                let next = s.cursor(roster)?;
+                next.roster.publish(&s.dir, &s.device)?;
+                s.commit(&next)?;
+                s.list(Some(&next))
+            }
+            Operation::Join(owner) => s.invite(&owner, group.as_ref()),
+            Operation::Approve(pin) => s.pair(&pin, &group.ok_or(MISSING)?),
+            Operation::Sync => s.sync(group.ok_or(MISSING)?),
+            Operation::Create(path) => s.create(&path),
+            Operation::Backup(path) => s.backup(&path),
+            Operation::Verify(file, backup) => s.recover(&file, &backup, false),
+            Operation::Restore(file, backup) => s.recover(&file, &backup, true),
+        }
+    }
+    /// Merge verified peer batches into an ephemeral search view.
+    /// # Errors
+    /// Reports untrusted batches or missing membership.
+    pub fn include_shared(
+        &self,
+        id: &Identity,
+        key: &Key,
+        dir: &Path,
+        history: &mut History,
+    ) -> Result<()> {
+        self.session(id, key, dir)?.include(history)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signed_roster_grows_past_64_without_granting_old_batches() -> Result<()> {
+        const ORIGINAL: usize = 64;
+        let devices = (0..=ORIGINAL)
+            .map(|_| {
+                Ok(Device::new(
+                    &crate::identifier()?,
+                    SigningKey::from_bytes(&random()?),
+                    pq::Identity::generate(),
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut roster = Roster {
+            owner: devices[0].public.fingerprint()?,
+            removed: vec![],
+            members: devices[..ORIGINAL]
+                .iter()
+                .map(|d| d.public.clone())
+                .collect(),
+        };
+        roster.validate()?;
+        let recipients = roster
+            .members
+            .iter()
+            .filter(|p| roster.active(p))
+            .map(Public::recipient)
+            .collect::<Result<Vec<_>>>()?;
+        let signed: Signed<Batch> =
+            decode(&batch(&devices[0], roster.hash()?, &[], &recipients, None)?)?;
+        for device in &devices[..ORIGINAL] {
+            assert!(unpack(&signed, &devices[0].public, &device.recipient)?.is_empty());
+        }
+        let outsider = &devices[ORIGINAL];
+        assert!(unpack(&signed, &devices[0].public, &outsider.recipient).is_err());
+        let dir = tempfile::tempdir()?;
+        roster.publish(dir.path(), &devices[0])?;
+        let mut expanded = roster.clone();
+        expanded.members.push(outsider.public.clone());
+        expanded.publish(dir.path(), &devices[0])?;
+        let latest = Roster::latest(dir.path(), &roster.owner, Some(&roster))?;
+        assert_eq!(latest.members.len(), 65);
+        let versions = latest.versions(&outsider.public)?;
+        assert!(!versions.contains_key(&roster.hash()?));
+        assert_eq!(versions.get(&latest.hash()?), Some(&65));
+        assert_eq!(
+            latest.versions(&devices[0].public)?.get(&roster.hash()?),
+            Some(&64)
+        );
+        let mut recipients = recipients;
+        recipients.push(outsider.public.recipient()?);
+        let new_batch = decode(&batch(&devices[0], latest.hash()?, &[], &recipients, None)?)?;
+        unpack(&new_batch, &devices[0].public, &outsider.recipient)?;
+        roster.members.push(devices[0].public.clone());
+        assert!(roster.validate().is_err());
+        Ok(())
+    }
+}

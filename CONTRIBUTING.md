@@ -1,21 +1,25 @@
 # Contributing to Recursh
 
-Work from the repository root. Run `./.aide/bin/aide decision context` first when using Aide. Record architectural changes in this project's Aide store and update the relevant design document in the same pull request. Keep private Aide data out of Git.
+Use Rust 1.97 or newer with rustfmt and Clippy. Run these commands from the repository root. Cargo fetches the exact [Indicis](https://github.com/jmylchreest/indicis) commit pinned in Cargo.lock.
 
-## Before review
+```sh
+./dev demo --plain     # Smoke test without opening a journal
+cargo test -p recursh-core --locked
+./dev check            # Formatting, Clippy and all workspace tests
+```
 
-- Use a focused branch, imperative Conventional Commits and a squash pull request against an up-to-date main. Include the motivation and test results.
-- Update the [changelog](CHANGELOG.md) for user-visible changes. Read docs at the same tag as the code. Keep examples synthetic and diagrams in source form.
-- Check spelling with `typos`, repository links with `lychee --offline README.md CONTRIBUTING.md CHANGELOG.md 'docs/**/*.md'` and staged content with `gitleaks git --pre-commit --redact --staged`. Never include real shell histories, tokens or raw scanner findings.
+For a quick edit cycle, run `cargo check --locked` or `cargo run --locked -- --help`. The CLI lives in `crates/cli`, event validation and search in `crates/core`, and storage and sharing in `crates/store`. Shell hooks live in `integrations`.
 
-The repository currently contains specifications only. Review examples against the [acceptance cases](docs/plan.md) and include platform, lock and recovery implications. No history capture or live credential tests are required for documentation changes.
+On Linux, `./dev shells` runs integration tests in disposable homes with isolated credentials. It needs Python 3, Zsh, Bash, Fish, keyutils, D-Bus and gnome-keyring. Use synthetic history in tests and examples.
 
-## First implementation
+## Before opening a pull request
 
-Start a Rust 2024 workspace with a declared minimum compiler, shared dependencies and inherited lints under `crates/`. Separate the domain library from a thin CLI and commit the binary workspace lockfile. Use default rustfmt, Clippy all, pedantic, nursery and cargo groups, and deny undocumented unsafe blocks and production unwraps. Keep domain code synchronous, use Tokio only at async boundaries, typed library errors, application context and structured tracing without command content.
+- Start a focused branch from main. Describe the change and how you tested it. Use a Conventional Commit title.
+- Run `./dev check`. For dependency changes also run `cargo deny --locked check`. For shell changes run `./dev shells`.
+- Update the relevant guide and [changelog](CHANGELOG.md). Keep private history, credentials and raw scanner reports out of commits and issues.
 
-Add Cargo Dependabot, stable and MSRV checks across Linux, macOS and Windows, nextest, doctests, cargo-deny, weekly audit, coverage and separate sanitizer jobs with the first crate. Use synthetic property tests for replication, snapshots for renderers and measured regression baselines for prompt latency. Configure release-plz and cargo-dist when there is a package to release.
+See the [roadmap](TODO/README.md), [acceptance cases](docs/plan.md), [storage formats](docs/formats.md) and [benchmarks](docs/measurements.md).
 
-## Repository settings
+## Releases
 
-Protect main with required pull requests, current status checks and stale approval dismissal where the GitHub plan supports it. Pin Actions to full SHAs with version comments. Keep workflow permissions empty and grant minimum per-job access. Use vMAJOR.MINOR.PATCH tags and keep development snapshots distinct from stable releases.
+Run **Prepare release PR** on main. Review the version and changelog, merge after CI passes, then push a matching `vMAJOR.MINOR.PATCH` tag. The release workflow checks the version, builds Linux x86-64 and macOS x86-64 and ARM64 archives, verifies checksums and publishes a GitHub Release. The Arch binary recipe is generated from the Linux archive. macOS binaries are unsigned.

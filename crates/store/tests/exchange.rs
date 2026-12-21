@@ -1,0 +1,353 @@
+#![allow(clippy::unwrap_used)]
+use recursh_core::{Event, History};
+use recursh_store::{Identity, Key, Store, exchange::Operation, identifier};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+struct Host {
+    store: Store,
+    id: Identity,
+    key: Key,
+    dir: PathBuf,
+}
+impl Host {
+    fn new(base: &Path, name: &str) -> Self {
+        let store = Store::new(base.join(name)).unwrap();
+        let (id, key) = store.reserve().unwrap();
+        store.finish(&id, Some(&key)).unwrap();
+        store.provision(&id, &key).unwrap();
+        Self {
+            store,
+            id,
+            key,
+            dir: base.join("exchange"),
+        }
+    }
+    fn run(&self, op: Operation) -> Result<String, recursh_store::Error> {
+        self.store.exchange(&self.id, &self.key, &self.dir, op)
+    }
+    fn pin(&self) -> String {
+        self.run(Operation::Devices)
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .to_owned()
+    }
+    fn record(&self, command: &str) {
+        let e = Event {
+            writer: self.id.writer().into(),
+            id: identifier().unwrap(),
+            command: command.into(),
+            host: "laptop".into(),
+            session: "session".into(),
+            shell: "zsh".into(),
+            version: "5.9".into(),
+            executable: "/bin/zsh".into(),
+            physical: None,
+            logical: "/private".into(),
+            start_us: 10,
+            duration_us: 123,
+            exit: 0,
+        };
+        self.store.append(&self.id, &self.key, &e).unwrap();
+    }
+    fn count(&self, shared: bool) -> usize {
+        let mut view = self.store.history(&self.id, &self.key).unwrap();
+        if shared {
+            self.store
+                .include_shared(&self.id, &self.key, &self.dir, &mut view)
+                .unwrap();
+        }
+        view.recent("", 100, false, |_| true).unwrap().len()
+    }
+}
+#[test]
+fn signed_pairing_and_repeatable_replication() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Host::new(tmp.path(), "a");
+    let b = Host::new(tmp.path(), "b");
+    let c = Host::new(tmp.path(), "c");
+    a.record("echo private-history");
+    a.run(Operation::CreateGroup).unwrap();
+    b.run(Operation::Join(a.pin())).unwrap();
+    assert!(b.run(Operation::Sync).is_err());
+    assert!(a.run(Operation::Approve(c.pin())).is_err());
+    a.run(Operation::Approve(b.pin())).unwrap();
+    assert!(a.run(Operation::Approve(b.pin())).is_err());
+    b.run(Operation::Sync).unwrap();
+    a.record("echo shared-canary");
+    b.record("echo second-canary");
+    for h in [&a, &b, &b, &a] {
+        h.run(Operation::Sync).unwrap();
+    }
+    assert_eq!(a.count(true), 3);
+    assert_eq!(b.count(true), 2);
+    assert_eq!(b.count(false), 1);
+    c.run(Operation::Join(a.pin())).unwrap();
+    assert!(b.run(Operation::Approve(c.pin())).is_err());
+    a.run(Operation::Approve(c.pin())).unwrap();
+    c.run(Operation::Sync).unwrap();
+    assert_eq!(c.count(true), 0);
+    a.record("echo future-canary");
+    a.run(Operation::Sync).unwrap();
+    assert_eq!(c.count(true), 1);
+    let mut batch = None;
+    for entry in fs::read_dir(&a.dir).unwrap() {
+        let path = entry.unwrap().path();
+        assert!(!fs::read_to_string(&path).unwrap().contains("canary"));
+        if path.extension().unwrap() == "batch" {
+            batch = Some(path);
+        }
+    }
+    fs::write(batch.unwrap(), b"corrupt").unwrap();
+    assert!(
+        b.store
+            .include_shared(&b.id, &b.key, &b.dir, &mut History::default())
+            .is_err()
+    );
+}
+#[test]
+fn restore_keeps_fresh_identity_and_never_republishes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Host::new(tmp.path(), "a");
+    let b = Host::new(tmp.path(), "b");
+    let pin = b.pin();
+    let kit = tmp.path().join("offline");
+    let backup = tmp.path().join("snapshot");
+    a.record("echo recovery-canary");
+    assert!(a.run(Operation::Create(a.dir.join("leak"))).is_err());
+    a.run(Operation::Create(kit.clone())).unwrap();
+    a.run(Operation::Backup(backup.clone())).unwrap();
+    let c = Host::new(tmp.path(), "c");
+    a.run(Operation::CreateGroup).unwrap();
+    a.record("echo recovered-from-directory");
+    a.run(Operation::Sync).unwrap();
+    c.run(Operation::Restore(kit.clone(), a.dir.clone()))
+        .unwrap();
+    assert_eq!(c.count(false), 1);
+    assert!(
+        !fs::read_to_string(&backup)
+            .unwrap()
+            .contains("recovery-canary")
+    );
+    a.run(Operation::Verify(kit.clone(), backup.clone()))
+        .unwrap();
+    b.run(Operation::Restore(kit.clone(), backup.clone()))
+        .unwrap();
+    assert_eq!(b.pin(), pin);
+    assert_eq!(b.count(false), 1);
+    b.run(Operation::CreateGroup).unwrap();
+    assert!(b.run(Operation::Sync).unwrap().starts_with("No new"));
+    fs::write(&backup, b"damaged").unwrap();
+    assert!(b.run(Operation::Verify(kit, backup)).is_err());
+}
+
+#[test]
+fn pending_installation_rejects_a_different_credential() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::new(tmp.path().join("reserved")).unwrap();
+    let (id, key) = store.reserve().unwrap();
+    assert!(store.reserve().is_err());
+    assert!(store.finish(&id, Some(&Key::default())).is_err());
+    let pending = store.pending().unwrap().unwrap();
+    assert_eq!(pending.writer(), id.writer());
+    store.finish(&pending, Some(&key)).unwrap();
+    assert!(store.pending().unwrap().is_none());
+}
+
+#[test]
+fn local_until_enrolled_then_automatic_and_revocable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Host::new(tmp.path(), "a");
+    let b = Host::new(tmp.path(), "b");
+    let c = Host::new(tmp.path(), "c");
+    let tick = |h: &Host| h.store.opportunistic(&h.id, &h.key, &h.dir).unwrap();
+    a.record("private");
+    tick(&a);
+    assert!(!a.dir.exists());
+    a.run(Operation::CreateGroup).unwrap();
+    b.run(Operation::Join(a.pin())).unwrap();
+    assert!(a.run(Operation::Pending).unwrap().contains(&b.pin()));
+    a.record("unsent");
+    a.run(Operation::Approve(b.pin())).unwrap();
+    tick(&b);
+    a.run(Operation::Rename(Some(b.pin()), "laptop".into()))
+        .unwrap();
+    assert!(
+        a.run(Operation::Info(Some("laptop".into())))
+            .unwrap()
+            .contains(&b.pin())
+    );
+    assert!(!b.run(Operation::Devices).unwrap().contains("laptop"));
+    a.record("visible");
+    tick(&a);
+    assert_eq!(b.count(true), 1);
+    c.run(Operation::Join(a.pin())).unwrap();
+    a.run(Operation::Approve(c.pin())).unwrap();
+    tick(&c);
+    b.run(Operation::Sync).unwrap();
+    a.record("everyone");
+    tick(&a);
+    assert_eq!(c.count(true), 1);
+    assert!(b.run(Operation::Revoke(c.pin())).is_err());
+    a.run(Operation::Revoke(b.pin())).unwrap();
+    assert!(b.run(Operation::Sync).is_err());
+    c.run(Operation::Sync).unwrap();
+    assert_eq!(c.count(true), 1);
+    a.record("remaining");
+    a.run(Operation::Sync).unwrap();
+    assert_eq!(c.count(true), 2);
+}
+
+#[test]
+fn purge_preserves_cursor_and_rejects_replayed_history() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut a = Host::new(tmp.path(), "a");
+    let b = Host::new(tmp.path(), "b");
+    a.run(Operation::CreateGroup).unwrap();
+    b.run(Operation::Join(a.pin())).unwrap();
+    a.run(Operation::Approve(b.pin())).unwrap();
+    b.run(Operation::Sync).unwrap();
+    a.record("remove");
+    let id = a
+        .store
+        .history(&a.id, &a.key)
+        .unwrap()
+        .events()
+        .next()
+        .unwrap()
+        .id
+        .clone();
+    a.record("retain");
+    a.run(Operation::Sync).unwrap();
+    let path = fs::read_dir(&a.dir)
+        .unwrap()
+        .map(|p| p.unwrap().path())
+        .find(|p| p.extension().unwrap() == "batch")
+        .unwrap();
+    let old = fs::read(&path).unwrap();
+    a.run(Operation::Purge(id.clone(), true)).unwrap();
+    assert_eq!(b.count(true), 2);
+    a.run(Operation::Purge(id, false)).unwrap();
+    a.id = a.store.identity().unwrap();
+    assert_eq!(a.count(false), 1);
+    assert_eq!(b.count(true), 1);
+    fs::write(path, old).unwrap();
+    assert_eq!(b.count(true), 1);
+    a.record("later");
+    a.run(Operation::Sync).unwrap();
+    assert_eq!(b.count(true), 2);
+}
+
+#[test]
+fn live_history_tracks_peer_publication_and_local_commits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Host::new(tmp.path(), "a");
+    let b = Host::new(tmp.path(), "b");
+    a.run(Operation::CreateGroup).unwrap();
+    b.run(Operation::Join(a.pin())).unwrap();
+    a.run(Operation::Approve(b.pin())).unwrap();
+    b.run(Operation::Sync).unwrap();
+    let mut live =
+        recursh_store::LiveHistory::new(&b.store, &b.id, &b.key, Some(b.dir.clone())).unwrap();
+    assert!(!live.refresh().unwrap());
+    b.record("local");
+    assert!(live.refresh().unwrap());
+    assert_eq!(live.history().events().len(), 1);
+    a.record("remote");
+    a.run(Operation::Sync).unwrap();
+    assert!(live.refresh().unwrap());
+    assert_eq!(live.history().events().len(), 2);
+    assert!(!live.refresh().unwrap());
+    b.store.set_active(&b.id, false).unwrap();
+    assert!(live.refresh().is_err());
+}
+
+#[test]
+fn checkpoint_detects_missing_and_rollback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Host::new(tmp.path(), "a");
+    let b = Host::new(tmp.path(), "b");
+    a.run(Operation::CreateGroup).unwrap();
+    b.run(Operation::Join(a.pin())).unwrap();
+    a.run(Operation::Approve(b.pin())).unwrap();
+    b.run(Operation::Sync).unwrap();
+    a.record("first");
+    a.run(Operation::Sync).unwrap();
+    assert_eq!(b.count(true), 1);
+    let find = |ext: &str| {
+        fs::read_dir(&a.dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().unwrap() == ext)
+            .unwrap()
+    };
+    let batch = find("batch");
+    let checkpoint = find("checkpoint");
+    let first = fs::read(&checkpoint).unwrap();
+    let data = fs::read(&batch).unwrap();
+    fs::remove_file(&batch).unwrap();
+    assert!(
+        b.run(Operation::Info(Some(a.pin())))
+            .unwrap()
+            .contains("1 missing")
+    );
+    assert!(
+        b.store
+            .include_shared(&b.id, &b.key, &b.dir, &mut History::default())
+            .is_err()
+    );
+    fs::write(batch, data).unwrap();
+    a.record("second");
+    a.run(Operation::Sync).unwrap();
+    assert_eq!(b.count(true), 2);
+    fs::write(checkpoint, first).unwrap();
+    assert!(
+        b.store
+            .include_shared(&b.id, &b.key, &b.dir, &mut History::default())
+            .is_err()
+    );
+}
+
+#[test]
+fn local_visibility_and_recovery_honour_deletions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut a = Host::new(tmp.path(), "a");
+    let mut b = Host::new(tmp.path(), "b");
+    let c = Host::new(tmp.path(), "c");
+    let kit = tmp.path().join("offline");
+    let backup = tmp.path().join("backup");
+    a.run(Operation::Create(kit.clone())).unwrap();
+    a.run(Operation::CreateGroup).unwrap();
+    b.run(Operation::Join(a.pin())).unwrap();
+    a.run(Operation::Approve(b.pin())).unwrap();
+    b.run(Operation::Sync).unwrap();
+    a.record("old");
+    a.run(Operation::Sync).unwrap();
+    assert_eq!(b.count(true), 1);
+    a.run(Operation::Backup(backup.clone())).unwrap();
+    b.run(Operation::Visibility(a.pin(), false)).unwrap();
+    b.id = b.store.identity().unwrap();
+    assert_eq!(b.count(true), 0);
+    b.run(Operation::Visibility(a.pin(), true)).unwrap();
+    b.id = b.store.identity().unwrap();
+    assert_eq!(b.count(true), 1);
+    let id = a
+        .store
+        .history(&a.id, &a.key)
+        .unwrap()
+        .events()
+        .next()
+        .unwrap()
+        .id
+        .clone();
+    a.run(Operation::Purge(id, false)).unwrap();
+    a.id = a.store.identity().unwrap();
+    assert_eq!(a.count(false), 0);
+    assert_eq!(b.count(true), 0);
+    c.run(Operation::Restore(kit, backup)).unwrap();
+    assert_eq!(c.count(false), 0);
+}

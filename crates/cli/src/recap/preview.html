@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recursh RECAP_TITLE</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#030812;color:#edf1ed;font:14px ui-monospace,"Liberation Mono",monospace;display:grid;min-height:100svh;place-items:center}
+main{width:min(94vw,130svh,1100px);container-type:inline-size}
+header,footer{display:flex;align-items:center;justify-content:space-between;color:#acbdd3;padding:1.5em 0}
+header b{color:#edf1ed;letter-spacing:.18em}
+section{position:relative;isolation:isolate;overflow:hidden;aspect-ratio:1.6;border:1px solid #273349;border-radius:10px}
+canvas{position:absolute;width:100%;height:100%;image-rendering:pixelated;z-index:-1}
+article{position:absolute;top:12%;left:6%;text-shadow:0 1px 5px #060b1c}
+small,h1,p{overflow:hidden;text-overflow:ellipsis;white-space:pre}small{color:#7cf4cd;letter-spacing:.12em;white-space:pre;font-size:1.6cqw}
+h1{font:600 4cqw/1.15 system-ui,sans-serif;letter-spacing:-.04em;margin:2cqw 0 1.3cqw;color:#fffae7}
+p{color:#c9d9ec;font-size:1.65cqw;margin:0;white-space:pre}
+nav{display:flex;gap:0.6em}
+button{color:#d5e3f1;background:#0e1929;border:1px solid #26354b;font:inherit;border-radius:6px;padding:.55em .95em;cursor:pointer}
+button:hover,button:focus{background:#192c42}
+progress{position:absolute;bottom:0;width:100%;height:3px;accent-color:#73e6cd;border:0}
+progress::-webkit-progress-bar{background:#112337}
+progress::-webkit-progress-value{background:#73e6cd}
+@media(max-width:600px){body{font-size:10px}button{padding:.5em}}
+</style>
+<main>
+<header><b>RECURSH</b><span>RECAP_TITLE</span></header>
+<section><canvas width="96" height="60"></canvas>
+<article><small></small><h1></h1><p></p></article>
+<progress max="240" value="0" aria-label="Recap progress"></progress></section>
+<footer><span id="time"></span><nav><button id="prev">Previous</button><button id="pause">Pause</button><button id="next">Next</button></nav></footer>
+</main>
+<script>
+const cards=CARD_DATA, data="FRAME_DATA";
+const get=s=>document.querySelector(s), ctx=get("canvas").getContext("2d"), image=ctx.createImageData(96,60);
+let frame=0, last=-1, playing=!matchMedia("(prefers-reduced-motion: reduce)").matches, clock=performance.now();
+function paint(){
+  const card=cards[Math.floor(frame/60)];
+  ["small","h1","p"].forEach((tag,i)=>get(tag).textContent=card[i]);
+  let k=frame*96*60*6;
+  for(let i=0;i<image.data.length;i+=4){
+    const rgb=parseInt(data.slice(k,k+6),16); k+=6;
+    image.data[i]=rgb>>16;image.data[i+1]=(rgb>>8)&255;image.data[i+2]=rgb&255;image.data[i+3]=255;
+  }
+  ctx.putImageData(image,0,0);
+  get("#time").textContent="00:"+String(Math.floor(frame/15)).padStart(2,"0")+" / 00:16";
+  get("progress").value=frame+1;
+  get("#pause").textContent=playing?"Pause":frame===239?"Replay":"Play";
+  last=frame;
+}
+function play(){
+  if(!playing)return;
+  const next=Math.floor((performance.now()-clock)*.015);
+  frame=Math.min(next,239);
+  if(next>=240){playing=false;paint();return;}
+  if(last!==frame)paint();
+  requestAnimationFrame(play);
+}
+function go(n){frame=Math.max(0,Math.min(239,n));clock=performance.now()-frame/.015;paint()}
+get("#prev").onclick=()=>go((Math.floor(frame/60)-1)*60);
+get("#next").onclick=()=>go((Math.floor(frame/60)+1)%4*60);
+get("#pause").onclick=()=>{playing=!playing;go(playing&&frame===239?0:frame);if(playing)requestAnimationFrame(play)};
+onkeydown=e=>{if(e.code==="Space"&&e.target.tagName!=="BUTTON"){e.preventDefault();get("#pause").click()}if(e.key==="ArrowLeft")get("#prev").click();if(e.key==="ArrowRight")get("#next").click()};
+paint();play();
+</script>
+</html>

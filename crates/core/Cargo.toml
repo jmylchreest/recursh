@@ -1,0 +1,20 @@
+[package]
+name = "recursh-core"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+indicis = { version = "=0.0.1", git = "https://github.com/jmylchreest/indicis", rev = "1b78f4bedc8f24453f5c9e7de8be97208a4c3059", features = ["secrets"] }
+regex = "=1.13.2"
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

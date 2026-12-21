@@ -4,4 +4,10 @@
 
 ### Added
 
-- Design and acceptance criteria for encrypted cross-device history, recovery, search and purge. There is no executable release yet.
+- Encrypted shell history with live Ctrl-R search for Zsh, Bash and Fish. PowerShell support is experimental.
+- Search by command fragments, project, host, directory, session, time, duration and exit status.
+- Local imports from Atuin, Bash, Fish and Zsh.
+- Automatic unlock with Secret Service or Keychain and a passphrase option for headless Linux.
+- Optional device pairing, encrypted directory sync, offline recovery and purge.
+- Yearly recaps with a synthetic demo, text summaries, offline HTML and NDJSON export.
+- Linux and macOS release workflows and Arch Linux packaging recipes.

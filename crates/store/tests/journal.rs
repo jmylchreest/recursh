@@ -1,0 +1,122 @@
+#![allow(clippy::unwrap_used)]
+use recursh_core::Event;
+use recursh_store::{Error, Store};
+use std::{fs, io::Write, thread};
+use tempfile::tempdir;
+
+fn row(writer: &str, i: i64) -> Event {
+    Event {
+        writer: writer.into(),
+        id: i.to_string(),
+        command: format!("echo journal-canary\necho {i}"),
+        host: "laptop".into(),
+        session: "session".into(),
+        shell: "zsh".into(),
+        version: "5.9".into(),
+        executable: "/bin/zsh".into(),
+        physical: None,
+        logical: "/sensitive/path".into(),
+        start_us: i,
+        duration_us: 0,
+        exit: 0,
+    }
+}
+#[test]
+fn concurrent_append_recovery_and_lock() {
+    let dir = tempdir().unwrap();
+    let store = Store::new(dir.path().join("local")).unwrap();
+    let (id, key) = store.setup(b"synthetic test").unwrap();
+    let id = store.set_active(&id, true).unwrap();
+    let append = |i| store.append(&id, &key, &row(id.writer(), i)).unwrap();
+    thread::scope(|scope| {
+        for i in 0..32 {
+            let append = &append;
+            scope.spawn(move || append(i));
+        }
+    });
+    let file = dir.path().join("local/journal");
+    let bytes = fs::read(&file).unwrap();
+    for needle in ["journal-canary", "/sensitive/path", "laptop"] {
+        assert!(!bytes.windows(needle.len()).any(|s| s == needle.as_bytes()));
+    }
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap()
+        .write_all(b"unfinished")
+        .unwrap();
+    let count = || {
+        store
+            .history(&id, &key)
+            .unwrap()
+            .recent("", 100, false, |_| true)
+            .unwrap()
+            .len()
+    };
+    assert_eq!(count(), 32);
+    append(32);
+    assert_eq!(count(), 33);
+    let mut bad = row(id.writer(), 34);
+    bad.command = "password=canary".into();
+    assert!(matches!(
+        store.append(&id, &key, &bad),
+        Err(Error::Policy(_))
+    ));
+    let mut damaged = fs::read(&file).unwrap();
+    damaged[20] ^= 1;
+    fs::write(&file, &damaged).unwrap();
+    assert!(store.history(&id, &key).is_err());
+    fs::write(&file, &damaged[..4]).unwrap();
+    assert!(store.history(&id, &key).is_err());
+    assert!(store.append(&id, &key, &row(id.writer(), 35)).is_err());
+    let original = dir.path().join("original");
+    fs::rename(&file, &original).unwrap();
+    std::os::unix::fs::symlink(&original, &file).unwrap();
+    assert!(matches!(
+        store.append(&id, &key, &row(id.writer(), 36)),
+        Err(Error::Io(_))
+    ));
+    let locked = store.set_active(&id, false).unwrap();
+    assert!(!locked.active());
+    assert!(matches!(
+        store.append(&id, &key, &row(id.writer(), 36)),
+        Err(Error::Changed)
+    ));
+}
+
+#[test]
+fn setup_race_preserves_one_identity_and_passphrase() {
+    let dir = tempdir().unwrap();
+    let store = Store::new(dir.path().join("local")).unwrap();
+    let pass = b"synthetic passphrase";
+    let (first, second) = thread::scope(|scope| {
+        let other = scope.spawn(|| store.setup(pass));
+        (store.setup(pass), other.join().unwrap())
+    });
+    assert_ne!(first.is_ok(), second.is_ok());
+    let (id, key) = first.or(second).unwrap();
+    store.validate(&id).unwrap();
+    assert!(id.unwrap_key(b"wrong").is_err());
+    let recovered = id.unwrap_key(pass).unwrap();
+    store.history(&id, &recovered).unwrap();
+    store.history(&id, &key).unwrap();
+}
+
+#[test]
+fn journal_format_guard_accepts_legacy_and_rejects_future_versions() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("local");
+    let store = Store::new(root.clone()).unwrap();
+    let (id, key) = store.reserve().unwrap();
+    store.finish(&id, Some(&key)).unwrap();
+    let path = root.join("identity-v1");
+    let mut data: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    data.as_object_mut().unwrap().remove("journal_version");
+    fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+    store.validate(&id).unwrap();
+    data["journal_version"] = 2.into();
+    fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
+    assert!(store.identity().is_err());
+    assert!(store.append(&id, &key, &row(id.writer(), 1)).is_err());
+    assert!(!root.join("journal").exists());
+}
