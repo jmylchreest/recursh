@@ -10,4 +10,5 @@
 - Automatic unlock with Secret Service or Keychain and a passphrase option for headless Linux.
 - Optional device pairing, encrypted directory sync, offline recovery and purge.
 - Yearly recaps with a synthetic demo, text summaries, offline HTML and NDJSON export.
+- Developer commands for local checks, isolated shell tests and Husky hooks with optional Aide decision sharing.
 - Linux and macOS release workflows and Arch Linux packaging recipes.

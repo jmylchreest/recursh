@@ -21,11 +21,11 @@ env -i PATH=/usr/bin:/bin HOME="$root" TMPDIR="$root" XDG_RUNTIME_DIR="$root" \
     "$1" unlock
     export XDG_STATE_HOME="$HOME/owner"
     "$1" __hook initialize
-    owner=$("$1" devices create | head -n1 | cut -d" " -f2)
+    owner=$("$1" devices create | sed -n "1p" | cut -d" " -f2)
     export XDG_STATE_HOME="$HOME/peer"
     "$1" __hook initialize
     "$1" devices join "$owner"
-    peer=$("$1" devices | head -n1 | cut -d" " -f2)
+    peer=$("$1" devices | sed -n "1p" | cut -d" " -f2)
     XDG_STATE_HOME="$HOME/owner" "$1" devices approve "$peer"
     "$1" sync
     printf "%s\0" "echo shared-example" /work /work laptop session 5.9 /bin/zsh 10 20 | { cat; printf 0; } | "$1" __hook capture

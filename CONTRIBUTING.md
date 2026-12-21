@@ -12,6 +12,16 @@ For a quick edit cycle, run `cargo check --locked` or `cargo run --locked -- --h
 
 On Linux, `./dev shells` runs integration tests in disposable homes with isolated credentials. It needs Python 3, Zsh, Bash, Fish, keyutils, D-Bus and gnome-keyring. Use synthetic history in tests and examples.
 
+## Git hooks
+
+Run `./dev hooks` to enable Husky and import project decisions. The CLI test dependency `husky-rs` also sets the local Git hooks path to `.husky` when built. If you manage your own hooks, set `NO_HUSKY_HOOKS=1` before building test targets.
+
+The pre-commit hook checks formatting and Clippy when Rust files or Cargo inputs change. It runs Gitleaks on the staged diff when installed. Gitleaks is required when committing shared Aide records.
+
+Aide is optional. With a local store, the hook exports and stages decisions before scanning. Checkout, merge and rewrite hooks import decisions. Only decisions, their deletion markers and the manifest are shared. Memories and session data stay local.
+
+Use `./.aide/bin/aide share show` to preview the policy. Run `./scripts/aide-share export` to review the staged changes before committing. Set `AIDE_HOOKS=0` to skip Aide in Git hooks only.
+
 ## Changes to Indicis
 
 Recursh builds directly from the public Indicis Git repository. Keep the full revision in `crates/core/Cargo.toml` and commit the matching `Cargo.lock`.

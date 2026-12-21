@@ -1,4 +1,4 @@
-# Changing storage formats
+# Storage formats and upgrades
 
 ## What ships now
 
@@ -16,9 +16,15 @@ An absent journal version on an older identity means v1. A guard in this release
 
 Cache blocks cover up to 4,096 frames or about 2 MiB of input. The cache authenticates the writer, starting offset, format tag and digest of the source frames. Blocks with fewer than 128 events remain in memory. A different format should use a new cache directory and authentication tag. Missing, invalid or unreadable cache data triggers reindexing from authenticated source records. A damaged journal still fails the read. The current loader scans the committed ciphertext and materialises events in memory on every open. It does not yet provide lazy paging.
 
+## Journal writes
+
+Each frame contains a length, random nonce and AES-256-GCM ciphertext bound to its offset. A writer takes a bounded lock, rechecks the installation and lock generation, syncs the frame, then replaces and syncs the authenticated commit offset.
+
+Readers ignore bytes past the committed offset. The next append truncates that tail. Missing committed bytes or authentication failures stop the read.
+
 ## Before a new journal writer ships
 
-1. Land readers and fixtures first. Exercise old files, incomplete tails, corrupt versions, interrupted upgrades and restores without a cache.
+1. Add readers and fixtures first. Exercise old files, incomplete tails, corrupt versions, interrupted upgrades and restores without a cache.
 2. Verify available space and a restorable backup. Stop concurrent capture and publication with the same lock ordering used by exchange operations. Pin the committed head and access generation.
 3. Build a new encrypted generation beside the old one. Never reuse offset-bound ciphertext at another offset. Preserve writer and execution IDs, timestamps, private imports, deletions, trust state and publication boundaries. Translate byte cursors through stable event boundaries so previously private commands cannot become eligible.
 4. Reopen and compare counts, ordering, filters, deduplication and recovery. Sync files and directories, then atomically switch the active generation. Use a distinct layout so older binaries cannot append to obsolete files. A crash before the switch leaves v1 authoritative.

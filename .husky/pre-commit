@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+
+./scripts/aide-share export
+
+if command -v gitleaks >/dev/null; then
+    gitleaks git --pre-commit --staged --redact --no-banner
+elif ! git diff --cached --quiet -- .aide/shared; then
+    echo 'Install gitleaks to scan staged Aide decisions before publishing.' >&2
+    exit 1
+fi
+
+if ! git diff --cached --quiet -- '*.rs' '*/Cargo.toml' Cargo.toml Cargo.lock; then
+    cargo fmt --all -- --check
+    cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
+fi

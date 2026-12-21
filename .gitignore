@@ -1,4 +1,14 @@
-/.aide/
+# Only project decisions and the sharing policy belong in Git.
+/.aide/*
+!/.aide/config/
+/.aide/config/*
+!/.aide/config/aide.json
+!/.aide/shared/
+/.aide/shared/*
+!/.aide/shared/manifest.json
+!/.aide/shared/decisions/
+!/.aide/shared/tombstones/
+
 /target/
 .env
 .env.*

@@ -3,6 +3,14 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 case "${1:-help}" in
+  hooks)
+    cargo check --locked -p recursh-cli --tests
+    if [ "$(git config --get core.hooksPath || true)" != .husky ]; then
+      echo 'Husky is inactive. Check NO_HUSKY_HOOKS and core.hooksPath.' >&2
+      exit 1
+    fi
+    ./scripts/aide-share import
+    ;;
   check)
     cargo fmt --all -- --check
     cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
@@ -25,6 +33,7 @@ case "${1:-help}" in
     ;;
   help|-h|--help)
     echo 'Usage: ./dev <command>
+  hooks    Set up Husky and import shared Aide decisions
   check    Check formatting, lint and run the Rust tests
   demo     Preview synthetic history (accepts --plain, --html or --export)
   shells   Exercise Zsh, Bash, Fish and a disposable Linux keyring'

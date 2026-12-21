@@ -4,7 +4,7 @@ Recursh encrypts its journal, cached search blocks and shared batches. Commands 
 
 ## Keeping commands private
 
-- Start sensitive commands with a space or set `RECURSH_PRIVATE=1` in the shell. The built-in filter catches some credential patterns and can miss others.
+- Start sensitive commands with a space or [pause capture](../README.md#search-from-the-command-line) in the shell. The built-in filter catches some credential patterns and can miss others.
 - Check what your shell and other history tools record independently.
 - Treat JSON, NDJSON and HTML exports as private. Avoid putting secrets in search arguments, which can appear in process listings.
 - Run `recursh lock` to stop capture and unattended reads. Locking the desktop does not necessarily lock Recursh. See [key custody](local.md#key-custody).

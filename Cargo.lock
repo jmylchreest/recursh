@@ -1062,6 +1062,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "husky-rs"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "090571b154cbd5481c7dc51a4528fe94c75a292e0fd7719fe677526143d723ed"
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1749,6 +1755,7 @@ dependencies = [
  "clap",
  "crossterm",
  "gethostname",
+ "husky-rs",
  "recursh-core",
  "recursh-store",
  "rpassword",

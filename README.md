@@ -8,7 +8,7 @@ History stays on your machine unless you [pair devices](docs/sharing.md). Search
 
 ## Try it
 
-Recursh 0.0.1 is experimental. Keep your existing history and try it with sample commands first. The CLI targets Linux and macOS. Windows support is limited to the core library.
+Recursh is experimental. Keep your existing history and try it with sample commands first. The CLI targets Linux and macOS. Bash integration needs Bash 5 or newer. Windows support is limited to the core library.
 
 Build from the repository root with Rust 1.97 or newer.
 
@@ -53,7 +53,7 @@ recursh search 'git @laptop !fetch'
 recursh status --verbose
 ```
 
-Start a command with a space to skip capture. Set `RECURSH_PRIVATE=1` to pause capture in one shell and `unset RECURSH_PRIVATE` to resume. Secret detection can miss credentials. Your shell may still write its own history.
+Start a command with a space to skip capture. In Zsh or Bash, set `RECURSH_PRIVATE=1` to pause capture and `unset RECURSH_PRIVATE` to resume. In Fish, use `set -g RECURSH_PRIVATE 1` and `set -e RECURSH_PRIVATE`. Secret detection can miss credentials. Your shell may still write its own history.
 
 ## Guides
 
@@ -61,6 +61,6 @@ Start a command with a space to skip capture. Set `RECURSH_PRIVATE=1` to pause c
 - [Pairing, sync and recovery](docs/sharing.md)
 - [Security and limitations](docs/security.md)
 - [Arch Linux packages](contrib/aur/README.md)
-- [Contributing](CONTRIBUTING.md) and [changes](CHANGELOG.md)
+- [Contributing](CONTRIBUTING.md), [roadmap](TODO/README.md) and [changes](CHANGELOG.md)
 
 [MIT licence](LICENSE) © 2026 John Mylchreest

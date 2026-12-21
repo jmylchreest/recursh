@@ -20,12 +20,12 @@ for shell, argv, setup in [
         os.execvpe(shell, argv, env)
     try:
         buf = b""
-        def command(text):
+        def command(text, marker=b"READY> "):
             global buf
             if text is not None:
                 os.write(fd, (text + "\r").encode())
             end = time.monotonic() + 10
-            while b"READY> " not in buf:
+            while marker not in buf:
                 if time.monotonic() > end:
                     raise AssertionError((shell, buf[-500:]))
                 if select.select([fd], [], [], 0.2)[0]:
@@ -33,7 +33,7 @@ for shell, argv, setup in [
                     if b"\x1b[0c" in chunk:
                         os.write(fd,b"\x1b[?1;2c")
                     buf += chunk
-            _, _, buf = buf.partition(b"READY> ")
+            _, _, buf = buf.partition(marker)
 
         if shell == "fish":
             command("function fish_prompt; printf 'READY%s ' '>' >/dev/tty; end")
@@ -41,10 +41,15 @@ for shell, argv, setup in [
             command(None)
             command("echo before")
         command(setup)
+        # Fish can repaint the prompt without executing a command. Wait for a
+        # marker that only the running shell can produce, never the PTY echo.
+        command("printf 'HOOK-%s:%s\\n' READY $RECURSH_SKIPPED", b"HOOK-READY:0")
+        command(None)
         command("echo synthetic-shell")
         command("false")
         command("echo after")
         command("echo password=synthetic")
+        command("printf 'CAPTURE-%s:%s\\n' DONE $RECURSH_SKIPPED", b"CAPTURE-DONE:")
         rows = subprocess.check_output([binary, "history", "--json"], env=env)
         history = {r["command"]: r for r in map(json.loads, rows.splitlines())}
         assert "echo synthetic-shell" in history, history
