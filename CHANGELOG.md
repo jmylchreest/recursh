@@ -4,6 +4,9 @@
 
 ### Added
 
+- Add Abyss, Nebula, Ember, Rain and Fireflies animated themes. Cycle through themes with Ctrl+Left and Ctrl+Right in `./dev picker` or compare them with `./dev picker --themes` and recolour any scene in a local palette. The Rich renderer accepts the previous `aurora` name.
+- Emphasise the selected picker result, mark failed commands in red and vary the folds, rays and starting position of the Fine Aurora prompt.
+- Choose balanced, recent, frequency or relevance ordering for fuzzy Ctrl-R searches in F2 or with `[search] ranking`. Compare with `recursh search --ranking`.
 - Add parallel verification of large journals to reduce suggestion latency.
 - Preview and combine small published batches with `recursh sync --compact --dry-run` and `recursh sync --compact`.
 - Automatic sync can compact small batches in a lower-priority background thread while the shell continues recording history.

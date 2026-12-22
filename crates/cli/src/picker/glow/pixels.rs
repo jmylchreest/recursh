@@ -10,7 +10,7 @@ use std::{
 // Below i32::MIN / 2, Kitty composites cell backgrounds (including the
 // terminal cursor) over the image. The header sits above its solid band.
 // Replacing the same id removes the old placement, even after a resize.
-const IMAGE: u32 = 0x5245_4355;
+pub(super) const IMAGE: u32 = 0x5245_4355;
 const EDGE: u32 = IMAGE + 1;
 pub(super) fn supported() -> bool {
     ["TMUX", "STY", "ZELLIJ"]
@@ -19,9 +19,9 @@ pub(super) fn supported() -> bool {
         && env::var("TERM")
             .is_ok_and(|term| matches!(term.as_str(), "xterm-kitty" | "xterm-ghostty" | "wezterm"))
 }
-pub(super) fn clear(out: &mut impl Write) -> io::Result<()> {
+pub(super) fn clear(out: &mut impl Write, image: u32) -> io::Result<()> {
     clear_edge(out)?;
-    write!(out, "\x1b_Ga=d,d=I,i={IMAGE},q=2\x1b\\")
+    write!(out, "\x1b_Ga=d,d=I,i={image},q=2\x1b\\")
 }
 
 pub(super) fn clear_edge(out: &mut impl Write) -> io::Result<()> {
@@ -35,7 +35,7 @@ fn transmit(
     (width, height): (u16, u16),
     (columns, rows): (u16, u16),
 ) -> io::Result<()> {
-    let z = if id == IMAGE { i32::MIN / 2 - 1 } else { -1 };
+    let z = if id == EDGE { -1 } else { i32::MIN / 2 - 1 };
     let encoded = Base64::encode_string(rgb);
     let mut chunks = encoded.as_bytes().chunks(4096).peekable();
     write!(
@@ -79,16 +79,26 @@ impl Glow {
         let rows = bottom - top + 1;
         let width = self.width.min(240) * 4;
         let height = rows * 8;
-        let mut rgb = Vec::with_capacity(usize::from(width) * usize::from(height) * 3);
-        for j in 0..height {
-            let y = (f32::from(j) + 0.5) / f32::from(height);
-            for i in 0..width {
-                let col = (f32::from(i) + 0.5) * f32::from(self.width) / f32::from(width);
-                rgb.extend_from_slice(&self.background(col, elapsed, clock, y.mul_add(0.27, 0.06)));
+        // Compute the moving folds once per column, then sample their vertical profile.
+        let stride = usize::from(width) * 3;
+        let mut rgb = vec![0; stride * usize::from(height)];
+        for i in 0..width {
+            let col = (f32::from(i) + 0.5) * f32::from(self.width) / f32::from(width);
+            let sample = self.column(col, elapsed, clock);
+            for j in 0..height {
+                let y = (f32::from(j) + 0.5) / f32::from(height);
+                let offset = usize::from(j) * stride + usize::from(i) * 3;
+                rgb[offset..offset + 3].copy_from_slice(&sample(y.mul_add(0.27, 0.06)));
             }
         }
         queue!(out, MoveTo(0, top))?;
-        transmit(out, IMAGE, &rgb, (width, height), (self.width, rows))?;
+        transmit(
+            out,
+            self.image_id,
+            &rgb,
+            (width, height),
+            (self.width, rows),
+        )?;
         if let Some(row) = self.row {
             queue!(out, MoveTo(0, row))?;
             if self.previous.is_empty() {

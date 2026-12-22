@@ -214,7 +214,7 @@ impl Screen {
         )
     }
 
-    fn command_part(&self, part: &str, width: u16) -> (String, usize) {
+    fn command_part(&self, part: &str, width: u16, selected: bool) -> (String, usize) {
         let mut text = shorten(part, width);
         let used = text.width();
         if self.styled {
@@ -224,7 +224,11 @@ impl Screen {
             }
             text = self.matcher.highlight(text);
             if clipped {
-                text.push_str("\x1b[22;2m…\x1b[22m");
+                text.push_str(if selected {
+                    "\x1b[22;2m…\x1b[22;1m"
+                } else {
+                    "\x1b[2m…\x1b[22m"
+                });
             }
         }
         (text, used)
@@ -237,30 +241,43 @@ impl Screen {
         selected: bool,
         wrap: bool,
     ) -> (String, Option<String>) {
-        let failed = e.exit > 0;
-        let marker = match (selected, failed) {
-            (true, true) => "!> ",
-            (true, false) => " > ",
-            (false, true) => "!  ",
-            _ => "   ",
+        let failure = match (e.exit > 0, self.styled) {
+            (false, _) => " ",
+            (true, false) => "!",
+            (true, true) => "\x1b[31m!\x1b[39m",
         };
+        let pointer = if selected { "> " } else { "  " };
         let command = display(e.command);
         let (head, tail) = split(&command, layout.command, wrap);
-        let (text, used) = self.command_part(head, layout.command);
+        let (text, used) = self.command_part(head, layout.command, selected);
         let spaces = usize::from(layout.command).saturating_sub(used);
-        let mut row = format!("{marker}{text}");
-        if selected && self.styled {
-            row = format!("\x1b[1m{row}\x1b[0m");
-        }
+        let mut row = format!("{pointer}{text}");
         if !layout.columns.is_empty() {
             row.push_str(&" ".repeat(spaces));
-            row.push_str(&dim(layout.metadata(Some(e)), self.styled && !selected));
+            row.push_str(&layout.metadata(Some(e)));
         }
+        let row = if selected {
+            self.result_style(format!("{failure}{row}"), true)
+        } else {
+            format!("{failure}{}", self.result_style(row, false))
+        };
         let continuation = tail.map(|part| {
-            let (text, _) = self.command_part(part, layout.command - 2);
-            format!("     {text}")
+            let (text, _) = self.command_part(part, layout.command - 2, selected);
+            self.result_style(format!("     {text}"), selected)
         });
         (row, continuation)
+    }
+
+    fn result_style(&self, text: String, selected: bool) -> String {
+        if !self.styled {
+            text
+        } else if selected {
+            format!("\x1b[1m{text}\x1b[0m")
+        } else if let Some(glow) = &self.glow {
+            glow.muted(&text)
+        } else {
+            dim(text, true)
+        }
     }
 
     #[cfg(test)]

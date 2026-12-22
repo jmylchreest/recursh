@@ -16,6 +16,7 @@ pub struct Search {
 }
 #[derive(Default, Clone)]
 pub struct Ui {
+    pub ranking: crate::matching::Ranking,
     pub age: Age,
     pub palette: Palette,
     pub theme: Theme,
@@ -46,7 +47,8 @@ pub enum Column {
 pub enum Theme {
     Terminal,
     #[default]
-    Aurora,
+    #[serde(alias = "aurora")]
+    Rich,
     Plain,
 }
 #[derive(Default, Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -95,7 +97,7 @@ impl Palette {
 }
 impl Default for Palette {
     fn default() -> Self {
-        Self("auto".into())
+        Self("aurora".into())
     }
 }
 impl TryFrom<String> for Palette {
@@ -109,7 +111,13 @@ impl TryFrom<String> for Palette {
         {
             return Err("invalid palette name");
         }
-        Ok(Self(name))
+        Ok(Self(match name.as_str() {
+            "auto" => "aurora".into(),
+            "ocean" => "abyss".into(),
+            "plum" => "nebula".into(),
+            "light" => "aurora-light".into(),
+            _ => name,
+        }))
     }
 }
 impl Ui {
@@ -155,6 +163,7 @@ impl Config {
                 hosts: field(&mut search, "hosts"),
             },
             ui: Ui {
+                ranking: field(&mut search, "ranking"),
                 age: field(&mut ui, "age"),
                 palette: field(&mut ui, "palette"),
                 theme: field(&mut ui, "theme"),
@@ -222,6 +231,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn legacy_theme_names_select_the_same_animation() {
+        for (old, current) in [
+            ("auto", "aurora"),
+            ("plum", "nebula"),
+            ("ocean", "abyss"),
+            ("light", "aurora-light"),
+        ] {
+            let config = Config::parse(&format!("[ui]\ntheme='aurora'\npalette='{old}'"));
+            assert_eq!(config.ui.theme, Theme::Rich);
+            assert_eq!(config.ui.palette.name(), current);
+        }
+    }
+
+    #[test]
     fn bad_preferences_do_not_discard_neighbours() {
         let config = Config::parse(
             r#"
@@ -229,6 +252,7 @@ mod tests {
             [search]
             scope = "local"
             mode = "new-mode"
+            ranking = "unknown"
             hosts = ["atlas"]
             [ui]
             theme = "plain"
@@ -243,6 +267,7 @@ mod tests {
         assert!(config.search.local_only);
         assert_eq!(config.search.hosts, ["atlas"]);
         assert_eq!(config.search.mode, crate::matching::Mode::Fuzzy);
+        assert_eq!(config.ui.ranking, crate::matching::Ranking::Balanced);
         assert_eq!(config.ui.theme, Theme::Plain);
         assert_eq!(config.ui.motion, Motion::Ambient);
         assert_eq!(config.ui.age, Age::Auto);

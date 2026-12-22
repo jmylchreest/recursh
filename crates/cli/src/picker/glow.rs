@@ -1,6 +1,8 @@
 //! The input stays one text run so styling never splits a grapheme.
 //! Only the empty trailing cells need individually positioned highlights.
+mod curtain;
 mod pixels;
+mod scene;
 use super::palette::{Colors, bright};
 use crate::config::{Motion, Theme, Ui};
 use crossterm::{
@@ -9,7 +11,7 @@ use crossterm::{
 };
 use std::{
     io::{self, Write},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -62,6 +64,7 @@ pub struct Glow {
     header: Option<(u16, String)>,
     last_edge: Option<u128>,
     pixels: bool,
+    image_id: u32,
     padding: Option<[u16; 2]>,
     bands: Vec<Rgb>,
     next: Option<Instant>,
@@ -69,7 +72,7 @@ pub struct Glow {
 
 impl Glow {
     pub fn new(ui: &Ui) -> Option<Self> {
-        if ui.theme != Theme::Aurora || !crate::color::rgb() {
+        if ui.theme != Theme::Rich || !crate::color::rgb() {
             return None;
         }
         let light = std::env::var("COLORFGBG")
@@ -83,6 +86,19 @@ impl Glow {
         Some(glow)
     }
     fn with_palette(motion: Motion, light: bool) -> Self {
+        let seed = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .subsec_nanos()
+            ^ std::process::id();
+        Self::seeded(motion, light, seed)
+    }
+
+    fn seeded(motion: Motion, light: bool, seed: u32) -> Self {
+        // Offset only the sky clock. Input pulses still start at zero, and
+        // playback already carries the origin through settings previews.
+        let start = Instant::now();
+        let phase = Duration::from_secs_f32(crate::recap::noise(seed) * 300.);
         Self {
             motion,
             light,
@@ -90,8 +106,9 @@ impl Glow {
             header: None,
             last_edge: None,
             pixels: false,
-            origin: Instant::now(),
-            start: Instant::now(),
+            image_id: pixels::IMAGE,
+            origin: start.checked_sub(phase).unwrap_or(start),
+            start,
             pulse: Pulse::Open,
             input: String::new(),
             used: 0,
@@ -117,7 +134,7 @@ impl Glow {
     }
 
     pub(super) fn motion_changed(&self, ui: &Ui) -> bool {
-        ui.theme != Theme::Aurora || ui.motion != self.motion
+        ui.theme != Theme::Rich || ui.motion != self.motion
     }
 
     pub(super) const fn playback(&self) -> Playback {
@@ -154,8 +171,8 @@ impl Glow {
         self.row = row;
         self.accent = match (empty, shared) {
             (true, _) => [236, 157, 55],
-            (false, true) => [56, 198, 180],
-            _ => [81, 157, 226],
+            (false, true) => self.colors.primary,
+            _ => self.colors.secondary,
         };
 
         self.width = width;
@@ -174,6 +191,11 @@ impl Glow {
 
     const fn base(&self) -> Rgb {
         self.colors.base
+    }
+
+    pub fn muted(&self, text: &str) -> String {
+        let [r, g, b] = blend(self.colors.ink, self.base(), 0.24);
+        format!("\x1b[38;2;{r};{g};{b}m{text}\x1b[39m")
     }
 
     pub fn selected(&self, text: &str) -> String {
@@ -208,7 +230,7 @@ impl Glow {
 
     fn edge_color(&self, x: f32, t: f32) -> Rgb {
         let wave = (x.mul_add(8., -t * 0.6)).sin().mul_add(0.5, 0.5);
-        let hue = blend([40, 247, 186], self.colors.aurora, wave);
+        let hue = blend(self.colors.primary, self.colors.secondary, wave);
         let intensity = (x.mul_add(13., t * 0.75)).cos().mul_add(0.16, 0.5);
         blend(self.base(), hue, intensity)
     }
@@ -338,12 +360,16 @@ impl Glow {
     }
 
     #[cfg(test)]
+    pub const fn gallery_slot(&mut self, slot: u32) {
+        self.image_id = pixels::IMAGE + 2 + slot;
+    }
+    #[cfg(test)]
     pub const fn uses_pixels(&self) -> bool {
         self.pixels
     }
     pub fn clear_image(&self, out: &mut impl Write) -> io::Result<()> {
         if self.pixels {
-            pixels::clear(out)?;
+            pixels::clear(out, self.image_id)?;
         }
         Ok(())
     }
@@ -410,6 +436,10 @@ impl Glow {
     }
 
     fn background(&self, col: f32, elapsed: Duration, clock: f32, y: f32) -> Rgb {
+        self.column(col, elapsed, clock)(y)
+    }
+
+    fn column(&self, col: f32, elapsed: Duration, clock: f32) -> impl Fn(f32) -> Rgb + '_ {
         let base = self.base();
         let t = elapsed.as_secs_f32();
         let phase = if self.motion == Motion::Off {
@@ -429,23 +459,31 @@ impl Glow {
             0.
         };
         let intensity = (0.17 * pulse).mul_add(1. - phase, ambient);
-        let base = if self.effect() == Motion::Fine {
-            let sample =
-                |dy| crate::recap::aurora([10, 20, 42], self.colors.aurora, 0.84, x, y + dy, clock);
-            let sky = if self.pixels && self.padding.is_some() {
-                sample(0.)
-            } else {
-                blend(sample(-0.019), sample(0.019), 0.5)
-            };
-            if self.light {
-                blend(base, sky, 0.26)
-            } else {
-                blend(base, sky, 0.56)
-            }
-        } else {
-            base
-        };
-        blend(base, self.accent, intensity)
+        let scene =
+            (self.effect() == Motion::Fine).then(|| scene::Column::new(x, clock, &self.colors));
+        move |y| {
+            let base = scene.as_ref().map_or(base, |scene| {
+                let sample = |dy| scene.sample(y + dy, &self.colors);
+                let sky = if self.pixels && self.padding.is_some() {
+                    sample(0.)
+                } else {
+                    blend(sample(-0.019), sample(0.019), 0.5)
+                };
+                if self.light {
+                    blend(base, sky, 0.26)
+                } else if matches!(scene, scene::Column::Ember { .. }) {
+                    // Keep the brightest part of the fire below the input text.
+                    blend(
+                        base,
+                        sky,
+                        0.36_f32.mul_add(((y - 0.24) / 0.09).clamp(0., 1.), 0.5),
+                    )
+                } else {
+                    blend(base, sky, 0.56)
+                }
+            });
+            blend(base, self.accent, intensity)
+        }
     }
 
     pub fn paint(&mut self, out: &mut Vec<u8>, now: Instant) -> io::Result<()> {
@@ -540,6 +578,66 @@ fn blend(base: Rgb, tint: Rgb, t: f32) -> Rgb {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rain_and_fireflies_animate_in_both_renderers() -> Result<(), &'static str> {
+        for name in ["rain", "fireflies"] {
+            let mut glow = Glow::seeded(Motion::Fine, false, 42);
+            glow.colors =
+                Colors::resolve(&crate::config::Palette::try_from(name.to_owned())?, false);
+            glow.width = 96;
+            glow.set_padding(Some([1, 3]));
+            for pixels in [false, true] {
+                glow.pixels = pixels;
+                let frame = |clock| {
+                    (0..glow.width)
+                        .map(|i| glow.background(f32::from(i), Duration::from_secs(2), clock, 0.18))
+                        .collect::<Vec<_>>()
+                };
+                assert_ne!(frame(1.), frame(1.5), "{name} pixels={pixels}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ember_keeps_the_hot_coals_below_the_text() -> Result<(), &'static str> {
+        let mut glow = Glow::seeded(Motion::Fine, false, 42);
+        glow.colors = Colors::resolve(
+            &crate::config::Palette::try_from("ember".to_owned())?,
+            false,
+        );
+        glow.width = 96;
+        glow.pixels = true;
+        glow.set_padding(Some([1, 3]));
+        for clock in [0., 1., 10.] {
+            let mut hot = 0;
+            for i in 0..glow.width {
+                let column = glow.column(f32::from(i), Duration::from_secs(2), clock);
+                assert!(column(0.195)[0] < 170);
+                hot += usize::from(column(0.32)[0] > 180);
+            }
+            assert!(hot > 24);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn opening_sky_varies_but_preview_keeps_its_phase() {
+        let frame = |glow: &Glow| {
+            let clock = glow.start.duration_since(glow.origin).as_secs_f32();
+            (0u16..80)
+                .map(|x| glow.background(f32::from(x), Duration::ZERO, clock, 0.18))
+                .collect::<Vec<_>>()
+        };
+        let mut first = Glow::seeded(Motion::Fine, false, 42);
+        let mut second = Glow::seeded(Motion::Fine, false, 73);
+        first.width = 80;
+        second.width = 80;
+        assert_ne!(frame(&first), frame(&second));
+        second.resume(first.playback());
+        assert_eq!(frame(&first), frame(&second));
+    }
+
     #[test]
     fn preview_preserves_phase_and_finished_pulses() -> io::Result<()> {
         for motion in [Motion::Subtle, Motion::Ambient, Motion::Fine] {

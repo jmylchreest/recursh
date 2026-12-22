@@ -20,7 +20,7 @@ pub fn loading<T>(interactive: bool, work: impl FnOnce() -> T) -> T {
         return work();
     }
     let animate = Config::load()
-        .is_ok_and(|c| c.ui.theme == Theme::Aurora && c.ui.motion != Motion::Off)
+        .is_ok_and(|c| c.ui.theme == Theme::Rich && c.ui.motion != Motion::Off)
         && crate::color::rgb();
     run("Loading history", None, animate, work).0
 }

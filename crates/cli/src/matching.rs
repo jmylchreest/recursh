@@ -3,6 +3,16 @@ use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Default, Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum Ranking {
+    #[default]
+    Balanced,
+    Recent,
+    Frequency,
+    Relevance,
+}
+
+#[derive(Default, Copy, Clone, Debug, PartialEq, Eq, clap::ValueEnum, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Mode {
     Literal,
     Smart,
@@ -48,6 +58,19 @@ impl Matcher {
 
     pub fn indexed(&self) -> bool {
         self.text.is_empty() || (!self.folded && self.mode != Mode::Fuzzy)
+    }
+
+    pub fn whole_words(&self, cmd: &str) -> bool {
+        self.words.iter().all(|word| {
+            cmd.split_whitespace().any(|token| {
+                token == word
+                    || (self.folded
+                        && token
+                            .chars()
+                            .flat_map(char::to_lowercase)
+                            .eq(word.chars().flat_map(char::to_lowercase)))
+            })
+        })
     }
 
     fn equal(&self, a: char, b: char) -> bool {

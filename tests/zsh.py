@@ -252,6 +252,32 @@ def exercise(root):
         assert search("--mode", "fuzzy", "Git Sta") == ["Git Status"]
         assert search("--mode", "smart", "git sta @other") == ["git submodule status", "Git Status", "git status"]
         assert search("gsts") == []
+        assert search("--ranking", "recent", "--limit", "1", "frequent-") == ["echo frequent-two"]
+        assert search("--ranking", "frequency", "--limit", "1", "frequent-") == ["echo frequent-one"]
+        assert search("--ranking", "balanced", "--limit", "1", "frequent-") == ["echo frequent-one"]
+        assert search("--ranking", "relevance", "git sta") == search("--mode", "fuzzy", "git sta")
+        assert search("--ranking", "frequency", "--all", "frequent-").count("echo frequent-one") == 2
+        assert search("--ranking", "balanced", "") == search("")
+        capture("early restart", "remote")
+        capture("early restart", "remote")
+        capture("early restart")
+        capture("codex app-server daemon restart")
+        assert search("--ranking", "frequency", "--limit", "1", "restart @other") == ["codex app-server daemon restart"]
+        assert search("--ranking", "frequency", "--limit", "1", "restart") == ["early restart"]
+        send("frequent-\x12")
+        expect("[global] (other): frequent-")
+        send("\x1bOQ")
+        expect("Picker settings")
+        send("\x1b[B" * 13)
+        expect("> Fuzzy ranking")
+        send(" \r")
+        expect("[global] (other): frequent-")
+        send("\x1b[C")
+        expect("READY> echo frequent-two")
+        assert 'ranking = "recent"' in config.read_text()
+        send("\x15\r")
+        expect("READY> ")
+        config.write_text('[ui]\nstyle="compact"\n')
         send("gsts\x12")
         expect("[global] (other): gsts")
         send("\x06")
@@ -565,10 +591,13 @@ def exercise(root):
             send("\x07")
             expect("READY> ")
         config.write_text('[ui]\nstyle="expanded"\nmotion="ambient"\ncolumns=["duration","exit","host","age"]\n')
+        command("false")
         send("\x12")
         header = expect("Hostname")
         assert b"Duration" in header and b"Exit" in header and b"Age" in header
-        expect("› ")
+        results = header + expect("› ")
+        assert b"\x1b[1m\x1b[31m!\x1b[39m> false" in results
+        assert b"\x1b[38;2;" in results
         send("\x1bOQ")
         expect("Picker settings")
         send("\x1b[B\x1b[B \x1b[B\x1b[D")
@@ -619,7 +648,7 @@ def exercise(root):
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 6, 34, 0, 0))
         expect("[global smart]")
         send("\x1bOQ")
-        panel = expect("> Theme")
+        panel = expect("> Renderer")
         assert b"Picker settings" in panel and b"\x1b[?1049h" not in panel
         send("\x1b[B" * 6)
         expect("> Initial layout")

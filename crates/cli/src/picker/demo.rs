@@ -68,30 +68,89 @@ fn preview_picker() -> Result<()> {
 use crate::config::Motion;
 use recursh_core::EventRef;
 
+pub(super) fn preview_config(mut config: crate::config::Config) -> (crate::config::Config, bool) {
+    let cycle = matches!(
+        std::env::var("RECURSH_PICKER_STACK").as_deref(),
+        Ok("cycle" | "themes")
+    );
+    if cycle {
+        config.ui.theme = Theme::Rich;
+        config.ui.motion = Motion::Fine;
+        config.ui.panel = Some(true);
+    }
+    (config, cycle)
+}
+
+impl Screen {
+    pub(super) fn cycle_theme(&mut self, key: event::KeyEvent) -> Result<bool> {
+        if !self.preview_themes
+            || key.modifiers != KeyModifiers::CONTROL
+            || !matches!(key.code, KeyCode::Left | KeyCode::Right)
+        {
+            return Ok(false);
+        }
+        let back = key.code == KeyCode::Left;
+        if let Some(gallery) = &mut self.gallery {
+            if !gallery.effects.is_empty() {
+                if back {
+                    gallery.effects.rotate_right(1);
+                } else {
+                    gallery.effects.rotate_left(1);
+                }
+            }
+        } else {
+            settings::cycle(&mut self.ui.palette, &palette::available(), back);
+            self.preview_appearance(self.glow.as_ref().map(Glow::playback))?;
+        }
+        self.lines.clear();
+        Ok(true)
+    }
+}
+
 pub struct Gallery {
+    themes: bool,
     effects: Vec<(&'static str, Glow)>,
     last: String,
 }
 
 impl Gallery {
     pub fn new() -> Option<Self> {
-        std::env::var_os("RECURSH_PICKER_STACK")?;
+        let themes = match std::env::var("RECURSH_PICKER_STACK").as_deref() {
+            Ok("themes") => true,
+            Ok("styles") => false,
+            _ => return None,
+        };
+        let examples: &[(&str, &str, Motion)] = if themes {
+            &[
+                ("Aurora", "aurora", Motion::Fine),
+                ("Abyss", "abyss", Motion::Fine),
+                ("Ember", "ember", Motion::Fine),
+                ("Nebula", "nebula", Motion::Fine),
+                ("Rain", "rain", Motion::Fine),
+                ("Fireflies", "fireflies", Motion::Fine),
+            ]
+        } else {
+            &[
+                ("Off", "aurora", Motion::Off),
+                ("Subtle", "aurora", Motion::Subtle),
+                ("Ambient", "aurora", Motion::Ambient),
+                ("Fine", "aurora", Motion::Fine),
+            ]
+        };
         let mut effects = Vec::new();
-        for (label, motion) in [
-            ("Off", Motion::Off),
-            ("Subtle", Motion::Subtle),
-            ("Ambient", Motion::Ambient),
-            ("Fine", Motion::Fine),
-        ] {
+        for (slot, (label, palette, motion)) in (0u32..).zip(examples.iter().copied()) {
             let ui = Ui {
                 motion,
+                palette: crate::config::Palette::try_from(palette.to_owned()).ok()?,
                 ..Ui::default()
             };
-            if let Some(glow) = Glow::new(&ui) {
+            if let Some(mut glow) = Glow::new(&ui) {
+                glow.gallery_slot(slot);
                 effects.push((label, glow));
             }
         }
         Some(Self {
+            themes,
             effects,
             last: String::new(),
         })
@@ -142,6 +201,64 @@ impl Gallery {
         Ok(caret)
     }
 
+    fn footer(&self, frame: &mut Vec<u8>, screen: &Screen, all: bool, w: u16) {
+        if self.themes {
+            frame.extend_from_slice(
+                dim(
+                    clip("Ctrl+Left/Right rotate themes    Esc close", w),
+                    screen.styled,
+                )
+                .as_bytes(),
+            );
+            return;
+        }
+        let footer = format!(
+            "Match  {}    Results  {}    F2 Setup",
+            screen.matcher.mode.label(),
+            if all { "all" } else { "distinct" }
+        );
+        frame.extend_from_slice(
+            dim(
+                screen
+                    .completion
+                    .hint(w)
+                    .unwrap_or_else(|| clip(&footer, w)),
+                screen.styled,
+            )
+            .as_bytes(),
+        );
+    }
+
+    fn layout(
+        &self,
+        frame: &mut Vec<u8>,
+        screen: &Screen,
+        all: bool,
+        w: u16,
+        h: u16,
+        base: u16,
+    ) -> Result<(u16, u16, bool)> {
+        let total = u16::try_from(self.effects.len())?.max(1);
+        let count = if self.themes { total.min(h / 4) } else { total };
+        let footer = !self.themes || h > count * 4;
+        // Give Fine the last two spare rows in short terminals.
+        let small = !self.themes && (16..22).contains(&h) && count == 4;
+        let slot = if small {
+            2
+        } else {
+            ((h - base - u16::from(footer)) / count).min(7)
+        };
+        let bonus = if small { 2 } else { 0 };
+        if footer {
+            queue!(
+                *frame,
+                MoveTo(0, (base + slot * count + bonus).min(h - 1).max(base + 1))
+            )?;
+            self.footer(frame, screen, all, w);
+        }
+        Ok((count, slot, small))
+    }
+
     pub fn show(
         &mut self,
         screen: &mut Screen,
@@ -161,41 +278,25 @@ impl Gallery {
             return Ok(());
         }
         let hit = rows.get(selected);
-        let lines = screen.compact_lines(rows, selected, w, h.saturating_sub(26).max(1));
-        let base = 4 + u16::try_from(lines.len())?;
-        let caret = Self::compact_examples(&mut frame, screen, hit, view, query, w, &lines)?;
-        let count = u16::try_from(self.effects.len())?.max(1);
-        // Give Fine the last two spare rows in short terminals.
-        let small = (16..22).contains(&h) && count == 4;
-        let slot = if small {
-            2
+        let (base, caret) = if self.themes {
+            let tail = display(&query[screen.editor.at..]);
+            let under = tail.graphemes(true).next().unwrap_or(" ");
+            (0, format!("\x1b[7m{under}\x1b[0m"))
         } else {
-            ((h - base - 1) / count).min(7)
-        };
-        let bonus = if small { 2 } else { 0 };
-        let footer = format!(
-            "Match  {}    Results  {}    F2 Setup",
-            screen.matcher.mode.label(),
-            if all { "all" } else { "distinct" }
-        );
-        queue!(
-            frame,
-            MoveTo(0, (base + slot * count + bonus).min(h - 1).max(base + 1))
-        )?;
-        frame.extend_from_slice(
-            dim(
-                screen
-                    .completion
-                    .hint(w)
-                    .unwrap_or_else(|| clip(&footer, w)),
-                screen.styled,
+            let lines = screen.compact_lines(rows, selected, w, h.saturating_sub(26).max(1));
+            let base = 4 + u16::try_from(lines.len())?;
+            (
+                base,
+                Self::compact_examples(&mut frame, screen, hit, view, query, w, &lines)?,
             )
-            .as_bytes(),
-        );
-        if self.effects.is_empty() || slot < 2 {
+        };
+        let (count, slot, small) = self.layout(&mut frame, screen, all, w, h, base)?;
+        if self.effects.is_empty() || slot < 2 || (self.themes && slot < 4) {
             queue!(frame, MoveTo(0, base))?;
             let note = if self.effects.is_empty() {
-                "Aurora needs true colour and NO_COLOR unset"
+                "Themes need true colour and NO_COLOR unset"
+            } else if self.themes {
+                "Resize to compare more themes"
             } else {
                 "Resize to 14 lines for Aurora"
             };
@@ -217,7 +318,7 @@ impl Gallery {
             return Ok(());
         };
         let mut cursors = Vec::new();
-        for (i, (name, glow)) in self.effects.iter_mut().enumerate() {
+        for (i, (name, glow)) in self.effects.iter_mut().take(usize::from(count)).enumerate() {
             let pad = pad || (small && i >= 3);
             let top = base + u16::try_from(i)? * slot;
             let first = top + 1 + gap + u16::from(pad) + extra;
@@ -231,7 +332,12 @@ impl Gallery {
             } else {
                 *name
             };
-            Self::heading(&mut frame, screen, hit, label, top, w, extra == 1)?;
+            let title = if self.themes {
+                format!("  {label}")
+            } else {
+                format!("Expanded    Aurora / {label:<8}")
+            };
+            Self::heading(&mut frame, screen, hit, &title, top, w, extra == 1)?;
             if self.last != query {
                 glow.trigger(Pulse::Edit);
             }
@@ -252,17 +358,16 @@ impl Gallery {
         frame: &mut Vec<u8>,
         screen: &Screen,
         hit: Option<&EventRef<'_>>,
-        name: &str,
+        title: &str,
         top: u16,
         w: u16,
         separate: bool,
     ) -> Result<()> {
-        let title = format!("Expanded    Aurora / {name:<8}");
         queue!(frame, MoveTo(0, top))?;
         let heading = if separate {
-            screen.preview_heading(w, &title)
+            screen.preview_heading(w, title)
         } else {
-            clip(&title, w)
+            clip(title, w)
         };
         frame.extend_from_slice(dim(heading, screen.styled).as_bytes());
         if separate {
@@ -303,7 +408,12 @@ impl Gallery {
             screen.tty.write_all(&frame)?;
             screen.tty.flush()?;
             frame.clear();
-            let next = self.effects.iter().filter_map(|(_, g)| g.deadline()).min();
+            let next = self
+                .effects
+                .iter()
+                .take(cursors.len())
+                .filter_map(|(_, g)| g.deadline())
+                .min();
             let Some(next) = next else { break };
             if event::poll(next.saturating_duration_since(Instant::now()))? {
                 break;

@@ -4,7 +4,27 @@ use serde::Deserialize;
 use std::{fs, path::Path};
 
 type Rgb = [u8; 3];
-const BUILTINS: [&str; 5] = ["auto", "ocean", "plum", "ember", "light"];
+const BUILTINS: [&str; 7] = [
+    "aurora",
+    "abyss",
+    "ember",
+    "nebula",
+    "rain",
+    "fireflies",
+    "aurora-light",
+];
+
+#[derive(Default, Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Animation {
+    #[default]
+    Aurora,
+    Abyss,
+    Ember,
+    Nebula,
+    Rain,
+    Fireflies,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -13,14 +33,20 @@ struct File {
     foreground: String,
     accent: String,
     selection: String,
-    aurora: Option<String>,
+    #[serde(default)]
+    animation: Animation,
+    primary: Option<String>,
+    #[serde(alias = "aurora")]
+    secondary: Option<String>,
 }
 pub(super) struct Colors {
     pub base: Rgb,
     pub ink: Rgb,
     pub accent: Rgb,
     pub selection: Rgb,
-    pub aurora: Rgb,
+    pub animation: Animation,
+    pub primary: Rgb,
+    pub secondary: Rgb,
 }
 fn hex(s: &str) -> Option<Rgb> {
     let digits = s.strip_prefix('#')?;
@@ -41,7 +67,9 @@ fn load(path: &Path) -> Option<Colors> {
         ink: hex(&file.foreground)?,
         accent: hex(&file.accent)?,
         selection: hex(&file.selection)?,
-        aurora: hex(file.aurora.as_deref().unwrap_or(&file.accent))?,
+        animation: file.animation,
+        primary: file.primary.as_deref().map_or(Some([40, 247, 186]), hex)?,
+        secondary: hex(file.secondary.as_deref().unwrap_or(&file.accent))?,
     })
 }
 
@@ -70,7 +98,7 @@ fn discover(dir: &Path) -> Vec<String> {
                 continue;
             };
             if !BUILTINS.contains(&name)
-                && Palette::try_from(name.to_owned()).is_ok()
+                && Palette::try_from(name.to_owned()).is_ok_and(|palette| palette.name() == name)
                 && load(&path).is_some()
             {
                 names.push(name.to_owned());
@@ -89,18 +117,43 @@ impl Colors {
         {
             return colors;
         }
-        let mut colors = Self::standard(name == "light" || (light && name == "auto"));
+        let mut colors = Self::standard(name == "aurora-light" || (light && name == "aurora"));
         match name {
-            "ocean" => {
+            "abyss" => {
+                colors.animation = Animation::Abyss;
+                colors.primary = [20, 189, 222];
+                colors.secondary = [119, 255, 225];
                 colors.base = [17, 47, 65];
                 colors.accent = [111, 226, 215];
                 colors.selection = [101, 190, 213];
             }
-            "plum" => {
+            "nebula" => {
+                colors.animation = Animation::Nebula;
+                colors.primary = [124, 92, 255];
+                colors.secondary = [242, 98, 183];
                 colors.base = [54, 36, 65];
                 colors.selection = [205, 154, 235];
             }
+            "rain" => {
+                colors.animation = Animation::Rain;
+                colors.primary = [65, 134, 221];
+                colors.secondary = [172, 226, 255];
+                colors.base = [26, 37, 59];
+                colors.accent = [154, 200, 255];
+                colors.selection = [127, 172, 240];
+            }
+            "fireflies" => {
+                colors.animation = Animation::Fireflies;
+                colors.primary = [45, 190, 86];
+                colors.secondary = [200, 255, 94];
+                colors.base = [20, 49, 31];
+                colors.accent = [194, 244, 127];
+                colors.selection = [164, 220, 146];
+            }
             "ember" => {
+                colors.animation = Animation::Ember;
+                colors.primary = [255, 62, 10];
+                colors.secondary = [255, 207, 78];
                 colors.base = [62, 38, 31];
                 colors.accent = [255, 196, 121];
                 colors.selection = [241, 161, 105];
@@ -119,7 +172,9 @@ impl Colors {
                 [237, 160, 215]
             },
             selection: [139, 159, 232],
-            aurora: [163, 105, 252],
+            animation: Animation::Aurora,
+            primary: [40, 247, 186],
+            secondary: [163, 105, 252],
         }
     }
 }
@@ -129,6 +184,29 @@ pub(super) fn bright([r, g, b]: Rgb) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn theme_files_can_recolour_a_scene() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("lagoon.toml");
+        let baseline =
+            "background='#14283c'\nforeground='#edfafb'\naccent='#ff9988'\nselection='#ccbbaa'";
+        fs::write(
+            &path,
+            format!("{baseline}\nanimation='abyss'\nprimary='#204060'\nsecondary='#ffaabb'"),
+        )?;
+        let colors = load(&path).ok_or(std::io::ErrorKind::InvalidData)?;
+        assert_eq!(colors.animation, Animation::Abyss);
+        assert_eq!(colors.primary, [32, 64, 96]);
+        assert_eq!(colors.secondary, [255, 170, 187]);
+        fs::write(&path, format!("{baseline}\naurora='#123456'"))?;
+        let old = load(&path).ok_or(std::io::ErrorKind::InvalidData)?;
+        assert_eq!(old.animation, Animation::Aurora);
+        assert_eq!(old.secondary, [18, 52, 86]);
+        fs::write(&path, format!("{baseline}\nanimation='unknown'"))?;
+        assert!(load(&path).is_none());
+        Ok(())
+    }
+
     #[test]
     fn only_valid_local_palettes() -> std::io::Result<()> {
         let dir = tempfile::tempdir()?;
