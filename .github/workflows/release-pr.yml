@@ -8,15 +8,9 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
+      pull-requests: write
     steps:
-      - name: Check release credentials
-        env:
-          GH_TOKEN: ${{ secrets.RELEASE_PR_TOKEN }}
-        run: |
-          : "${GH_TOKEN:?Set RELEASE_PR_TOKEN with contents and pull requests write access}"
-          gh api "repos/$GITHUB_REPOSITORY" --jq '.permissions.push' | grep -qx true
-          gh api "repos/$GITHUB_REPOSITORY/pulls?per_page=1" --silent
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -28,4 +22,4 @@ jobs:
         run: |
           release-plz release-pr
         env:
-          GIT_TOKEN: ${{ secrets.RELEASE_PR_TOKEN }}
+          GIT_TOKEN: ${{ github.token }}
