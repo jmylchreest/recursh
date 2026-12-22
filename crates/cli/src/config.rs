@@ -47,7 +47,8 @@ pub enum Column {
 pub enum Theme {
     Terminal,
     #[default]
-    Aurora,
+    #[serde(alias = "aurora")]
+    Rich,
     Plain,
 }
 #[derive(Default, Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -96,7 +97,7 @@ impl Palette {
 }
 impl Default for Palette {
     fn default() -> Self {
-        Self("auto".into())
+        Self("aurora".into())
     }
 }
 impl TryFrom<String> for Palette {
@@ -110,7 +111,13 @@ impl TryFrom<String> for Palette {
         {
             return Err("invalid palette name");
         }
-        Ok(Self(name))
+        Ok(Self(match name.as_str() {
+            "auto" => "aurora".into(),
+            "ocean" => "abyss".into(),
+            "plum" => "nebula".into(),
+            "light" => "aurora-light".into(),
+            _ => name,
+        }))
     }
 }
 impl Ui {
@@ -222,6 +229,20 @@ pub enum LayoutKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_theme_names_select_the_same_animation() {
+        for (old, current) in [
+            ("auto", "aurora"),
+            ("plum", "nebula"),
+            ("ocean", "abyss"),
+            ("light", "aurora-light"),
+        ] {
+            let config = Config::parse(&format!("[ui]\ntheme='aurora'\npalette='{old}'"));
+            assert_eq!(config.ui.theme, Theme::Rich);
+            assert_eq!(config.ui.palette.name(), current);
+        }
+    }
 
     #[test]
     fn bad_preferences_do_not_discard_neighbours() {

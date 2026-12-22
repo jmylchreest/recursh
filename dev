@@ -24,12 +24,14 @@ case "${1:-help}" in
     export TMPDIR="${TMPDIR:-$PWD/target}"
     mkdir -p "$TMPDIR"
     case "${2:-}" in
-      "") export RECURSH_PICKER_STACK=1 ;;
+      "") export RECURSH_PICKER_STACK=cycle ;;
+      --styles) export RECURSH_PICKER_STACK=styles ;;
+      --themes) export RECURSH_PICKER_STACK=themes ;;
       --single) unset RECURSH_PICKER_STACK ;;
-      *) echo "Usage: ./dev picker [--single]" >&2; exit 2 ;;
+      *) echo "Usage: ./dev picker [--single|--themes|--styles]" >&2; exit 2 ;;
     esac
     export RECURSH_UI=expanded
-    exec cargo test --quiet --locked -p recursh-cli --lib preview_picker -- --ignored --nocapture
+    exec cargo test --release --quiet --locked -p recursh-cli --lib preview_picker -- --ignored --nocapture
     ;;
   navigation)
     cargo build --release --locked --bin recursh
@@ -53,7 +55,7 @@ case "${1:-help}" in
   hooks    Set up Husky and import shared Aide decisions
   check    Check formatting, lint and run the Rust tests
   demo     Preview synthetic history (accepts --plain, --html or --export)
-  picker   Compare styles with synthetic history (--single for the full picker)
+  picker   Ctrl+Left/Right cycles themes (--themes stacks them, --styles compares layouts, --single uses saved settings)
   navigation   Test key repeat with 10,000 synthetic Zsh matches (--large for 100,000)
   shells   Exercise Zsh, Bash, Fish and a disposable Linux keyring'
     ;;

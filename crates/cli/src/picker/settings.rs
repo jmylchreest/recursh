@@ -102,7 +102,7 @@ fn save_error(error: &anyhow::Error) -> String {
     "check config.toml or symlink".into()
 }
 
-fn cycle<T: Clone + Eq>(current: &mut T, values: &[T], back: bool) {
+pub(super) fn cycle<T: Clone + Eq>(current: &mut T, values: &[T], back: bool) {
     let index = values.iter().position(|x| x == current).unwrap_or(0);
     current.clone_from(&values[(index + if back { values.len() - 1 } else { 1 }) % values.len()]);
 }
@@ -110,7 +110,7 @@ fn change(ui: &mut Ui, index: usize, back: bool, palettes: &[Palette]) {
     match index {
         0 => cycle(
             &mut ui.theme,
-            &[Theme::Aurora, Theme::Terminal, Theme::Plain],
+            &[Theme::Rich, Theme::Terminal, Theme::Plain],
             back,
         ),
         1 => cycle(&mut ui.palette, palettes, back),
@@ -170,8 +170,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
     };
     let mut list = vec![
         Row::Section("Appearance"),
-        Row::Option("Theme".into(), name(ui.theme)),
-        Row::Option("Palette".into(), ui.palette.name().into()),
+        Row::Option("Renderer".into(), name(ui.theme)),
+        Row::Option("Theme".into(), ui.palette.name().into()),
         Row::Option("Motion".into(), name(ui.motion)),
         Row::Text(String::new()),
         Row::Section("Layout"),
@@ -196,7 +196,10 @@ fn rows(ui: &Ui) -> Vec<Row> {
     list
 }
 impl Screen {
-    fn preview_appearance(&mut self, previous: Option<super::glow::Playback>) -> Result<()> {
+    pub(super) fn preview_appearance(
+        &mut self,
+        previous: Option<super::glow::Playback>,
+    ) -> Result<()> {
         let mut next = Glow::new(&self.ui);
         if let Some(glow) = &mut next
             && let Some(playback) = previous

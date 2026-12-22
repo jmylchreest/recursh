@@ -46,6 +46,8 @@ enum QueryState {
 struct Screen {
     #[cfg(test)]
     gallery: Option<demo::Gallery>,
+    #[cfg(test)]
+    preview_themes: bool,
     matcher: Matcher,
     narrow: crate::filter::Narrow,
     completion: complete::Completion,
@@ -100,11 +102,15 @@ impl Screen {
     fn open() -> Result<Self> {
         let tty = OpenOptions::new().write(true).open("/dev/tty")?;
         let config = crate::config::Config::load()?;
+        #[cfg(test)]
+        let (config, preview_themes) = demo::preview_config(config);
         let style = config.style();
         terminal::enable_raw_mode()?;
         let mut screen = Self {
             #[cfg(test)]
             gallery: demo::Gallery::new(),
+            #[cfg(test)]
+            preview_themes,
             narrow: crate::filter::Narrow::default(),
             matcher: Matcher::new(config.search.mode, ""),
             completion: complete::Completion::default(),
@@ -352,6 +358,8 @@ impl Screen {
                 }
             }
             match input {
+                #[cfg(test)]
+                Input::Key(k) if self.cycle_theme(k)? => {}
                 Input::Refresh => break None,
                 Input::Clock if self.expanded => redraw = self.redraw_clock(rows, *selected)?,
                 Input::Resize | Input::Clock => {}
@@ -499,6 +507,11 @@ impl Screen {
         self.table(frame, rows, selected, w, h, reserved)?;
         if h >= 5 {
             let status = self.completion.hint(w).unwrap_or_else(|| {
+                #[cfg(test)]
+                if self.preview_themes {
+                    let label = format!("{}   Ctrl+Left/Right theme", self.ui.palette.name());
+                    return footer(&label, "", w);
+                }
                 let index = if rows.is_empty() { 0 } else { selected + 1 };
                 let path = rows.get(selected).map_or("", |e| e.logical);
                 let mut left = format!("{index}/{}", rows.len());

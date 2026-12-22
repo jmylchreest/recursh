@@ -127,13 +127,13 @@ compact_columns = ["age"] # same choices as columns
 layout_key = "ctrl-space" # ctrl-space, ctrl-x or f3. F3 always works.
 position = "above" # above or below
 # prompt = "({host}): " # optional fixed prefix
-panel = true # padded input in expanded Aurora
+panel = true # padded input in expanded Rich
 columns = ["duration", "age", "host"] # also exit, shell and path, [] for commands only
 age = "auto" # auto, relative, seconds or iso
 wrap = true # allow two lines for the selected command
 context = "auto" # auto, none, host or host-age
-theme = "aurora" # terminal, aurora or plain
-palette = "auto" # auto, ocean, plum, ember or light
+theme = "rich" # rich, terminal or plain. The previous name "aurora" still works.
+palette = "aurora" # aurora, abyss, ember, nebula, rain, fireflies or aurora-light
 motion = "auto" # auto, off, subtle, ambient or fine
 ```
 
@@ -147,6 +147,14 @@ Both lists put the first match closest to the prompt. Set `position = "below"` t
 
 Press F2 to adjust the picker. Move with Up and Down, then use Space or Left and Right to change a setting. The expanded list previews changes behind the menu. Press Enter to apply and save them in `config.toml` or Escape to restore the previous settings. Terminal and Plain use a text menu with the same controls. The interactive picker needs cursor positioning and keyboard events.
 
+### Animated themes
+
+In F2 choose Rich under Renderer, then choose a Theme. Aurora has shifting northern lights, Abyss has underwater rays, Ember has flickering flames and rising sparks, and Nebula has drifting clouds and stars. Rain brings slanted showers and ripples. Fireflies drift and pulse over a green meadow. Aurora adapts to the terminal background. Aurora-light forces a light palette. Older palette names `auto`, `ocean`, `plum` and `light` still work. Motion controls the rendering and can turn it off.
+
+Run `./dev picker` and use Ctrl+Left or Ctrl+Right to cycle through built-in and local themes. The footer names the active theme. Changes are temporary unless you save in F2. Alt+Left and Alt+Right still move by word. Regular Ctrl-R keeps both word navigation shortcuts.
+
+Run `./dev picker --themes` in a true-colour terminal with 24 or more rows to compare all six animated prompts with one shared query and cursor. Shorter windows show a subset. Ctrl+Left and Ctrl+Right rotate the stack. Both previews force Fine and use synthetic history. Use `./dev picker --styles` to compare layouts and motion levels, or `./dev picker --single` to try the saved settings.
+
 ### Custom palettes
 
 Create a `themes` directory beside `config.toml`. Save a file such as `themes/dusk.toml` with these colours.
@@ -156,12 +164,14 @@ background = "#202436"
 foreground = "#e6ecff"
 accent = "#efb4df"
 selection = "#95b8ff"
-aurora = "#b89aff"
+animation = "nebula" # aurora, abyss, ember, nebula, rain or fireflies
+primary = "#8294ff"
+secondary = "#ef92d8"
 ```
 
-Open F2 and choose `dusk` under Palette, or set `palette = "dusk"` in `[ui]`. Aurora uses the palette for the prompt, header and dialogs. The optional `aurora` colour sets the second ribbon and defaults to `accent`. A thin band of colour moves along the bottom of the header. Terminals without pixel graphics use a soft background tint. Subtle pauses the glow at rest and Off removes it.
+Open F2 and choose `dusk` under Theme, or set `palette = "dusk"` in `[ui]`. Rich uses the palette for the prompt, header and dialogs. Share the TOML file to distribute a variation of a built-in animation. The loader accepts data only. A new animation algorithm requires a Rust implementation. The default animation is `aurora`, the primary colour defaults to mint and the secondary defaults to `accent`. Old palettes can still use `aurora` as the secondary colour key. A thin band of colour moves along the bottom of the header. Terminals without pixel graphics use a soft background tint. Subtle pauses the glow at rest and Off removes it.
 
-Use up to 48 ASCII letters, digits, underscores or hyphens for the filename stem. Recursh skips invalid files, symlinks, built-in names and files over 8 KiB. Reopen F2 to discover new palettes.
+Use up to 48 ASCII letters, digits, underscores or hyphens for the filename stem. Recursh skips invalid files, symlinks, built-in names, legacy aliases and files over 8 KiB. Reopen F2 to discover new palettes.
 
 ### Reading results
 
@@ -171,7 +181,7 @@ Tab fills the query with the selected command and keeps the picker open. Right m
 
 F2 shows all settings next to compact and inline prompts, scrolling only when the terminal is too short. The full list uses a centred dialog. Both work without colour on terminals that support cursor movement. Press Enter to save or Escape to cancel. The initial layout takes effect on the next search.
 
-On true-colour terminals the expanded Aurora picker puts the query in a padded panel. It wraps as you type and keeps the end visible. The expanded table shows duration, age and hostname by default. Ctrl-T hides or restores the columns. The hostname stays on the right and columns drop away as the window narrows. A blank line separates the results and prompt. The footer shows your position and F2 Setup, with the directory when it fits. Scope and matching options appear only once, in the prompt or footer. Small windows use a single input line. Set `panel = false` to keep that layout at every size.
+On true-colour terminals the expanded Rich picker puts the query in a padded panel. It wraps as you type and keeps the end visible. The expanded table shows duration, age and hostname by default. Ctrl-T hides or restores the columns. The hostname stays on the right and columns drop away as the window narrows. A blank line separates the results and prompt. The footer shows your position and F2 Setup, with the directory when it fits. Scope and matching options appear only once, in the prompt or footer. Small windows use a single input line. Set `panel = false` to keep that layout at every size.
 
 The left margin marks the selection with `>` and failed commands with `!`. A long selection continues on an indented line. A dim ellipsis marks hidden text. Press `?` in the expanded list for the full command, start time, duration, exit code, host, shell and directory. Press `c` to copy the original command, including line breaks. Scroll with the arrows, then press `?` or Escape to return. Use Alt+? to search for a literal question mark. In compact and inline views, just type `?`. In the shell, Right Arrow inserts the full original command for editing. Multiline commands still require confirmation.
 
@@ -179,9 +189,9 @@ Local copies use `wl-copy` on Wayland, `xclip` on X11 or `pbcopy` on macOS. The 
 
 A custom prompt keeps the input on one line. The prompt accepts literal text, `{host}` and `{scope}`. The picker prefixes the active scope if you omit `{scope}`. The selected host takes up to 12 columns and defaults to `recursh` when unknown. For a fixed label after the scope, try `prompt = "(recursh): "` and `context = "host-age"`. This puts the host and age on the right when space permits in inline view.
 
-By default, Aurora uses Fine in the expanded panel when the terminal supports pixel graphics. Compact prompts and other true-colour terminals use Subtle, which briefly lights the prompt as you type. Slow loads and refreshes show a working line after 120 ms. Large searches can show the same indicator. It disappears as soon as the work finishes. Amber signals no match. Set `motion = "off"` for a still bar or `"ambient"` for a gentle continuous wave. Use `motion = "fine"` for the moving green and violet northern lights from the recap.
+By default, Rich uses Fine in the expanded panel when the terminal supports pixel graphics. Compact prompts and other true-colour terminals use Subtle, which briefly lights the prompt as you type. Slow loads and refreshes show a working line after 120 ms. Large searches can show the same indicator. It disappears as soon as the work finishes. Amber signals no match. Set `motion = "off"` for a still bar or `"ambient"` for a gentle continuous wave. Use `motion = "fine"` to force the selected animation.
 
-Fine draws a higher resolution image behind the expanded input panel on terminals advertising `xterm-kitty`, `xterm-ghostty` or `wezterm`. Choosing Fine explicitly enables four quadrants per cell in compact and inline prompts, in tmux, screen and Zellij, and on other true-colour terminals. The palette sets the Aurora header and prompt colours.
+Fine draws a higher resolution image behind the expanded input panel on terminals advertising `xterm-kitty`, `xterm-ghostty` or `wezterm`. Choosing Fine explicitly enables four quadrants per cell in compact and inline prompts, in tmux, screen and Zellij, and on other true-colour terminals. The palette sets the Rich header and prompt colours.
 
 Terminals without true colour use the terminal theme with underlined matches, bold selection and dim details. Set `theme = "plain"` or `NO_COLOR` for unstyled text.
 

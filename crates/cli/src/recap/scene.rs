@@ -11,7 +11,7 @@
 )]
 pub type Rgb = [u8; 3];
 
-fn noise(mut n: u32) -> f32 {
+pub fn noise(mut n: u32) -> f32 {
     n = (n ^ (n >> 16)).wrapping_mul(0x7feb_352d);
     n = (n ^ (n >> 15)).wrapping_mul(0x846c_a68b);
     (n ^ (n >> 16)) as f32 / u32::MAX as f32
@@ -49,7 +49,7 @@ impl Landscape {
     }
 }
 
-pub fn aurora(mut color: Rgb, violet: Rgb, intensity: f32, x: f32, y: f32, t: f32) -> Rgb {
+fn aurora(mut color: Rgb, violet: Rgb, intensity: f32, x: f32, y: f32, t: f32) -> Rgb {
     for j in [0., 1.] {
         let u = x * 9. + t * 0.34 + j * 2.;
         let v = y - 0.16 - 0.12 * j - 0.09 * u.sin() - 0.055 * (x * 17. - t * 0.48).cos();
