@@ -28,13 +28,38 @@ fn concurrent_append_recovery_and_lock() {
     let store = Store::new(dir.path().join("local")).unwrap();
     let (id, key) = store.setup(b"synthetic test").unwrap();
     let id = store.set_active(&id, true).unwrap();
-    let append = |i| store.capture(&id, &key, &row(id.writer(), i)).unwrap();
+    let append = |i| store.capture(&id, &key, &row(id.writer(), i));
+    let mut committed = Vec::new();
+    let mut busy = Vec::new();
     thread::scope(|scope| {
-        for i in 0..32 {
-            let append = &append;
-            scope.spawn(move || append(i));
+        let writers: Vec<_> = (0..32)
+            .map(|i| (i, scope.spawn(move || append(i))))
+            .collect();
+        for (i, writer) in writers {
+            match writer.join().unwrap() {
+                Ok(()) => committed.push(i),
+                Err(Error::Busy) => busy.push(i),
+                Err(e) => panic!("writer {i}: {e:?}"),
+            }
         }
     });
+    // A slow disk can exhaust the hook's lock budget. Check the exact
+    // committed set before resubmitting rejected events without contention.
+    let recorded = || {
+        let history = store.history(&id, &key).unwrap();
+        let mut ids: Vec<_> = history
+            .recent("", 100, false, |_| true)
+            .unwrap()
+            .iter()
+            .map(|event| event.id.parse::<i64>().unwrap())
+            .collect();
+        ids.sort_unstable();
+        ids
+    };
+    assert_eq!(recorded(), committed);
+    for i in busy {
+        append(i).unwrap();
+    }
     let file = dir.path().join("local/journal");
     let bytes = fs::read(&file).unwrap();
     for needle in ["journal-canary", "/sensitive/path", "laptop"] {
@@ -46,17 +71,9 @@ fn concurrent_append_recovery_and_lock() {
         .unwrap()
         .write_all(b"unfinished")
         .unwrap();
-    let count = || {
-        store
-            .history(&id, &key)
-            .unwrap()
-            .recent("", 100, false, |_| true)
-            .unwrap()
-            .len()
-    };
-    assert_eq!(count(), 32);
-    append(32);
-    assert_eq!(count(), 33);
+    assert_eq!(recorded(), (0..32).collect::<Vec<_>>());
+    append(32).unwrap();
+    assert_eq!(recorded(), (0..33).collect::<Vec<_>>());
     let mut bad = row(id.writer(), 34);
     bad.command = "password=canary".into();
     assert!(matches!(

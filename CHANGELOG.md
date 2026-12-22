@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.0.4] - 2026-12-22
+
 ### Added
 
 - Add Abyss, Nebula, Ember, Rain and Fireflies animated themes. Cycle through themes with Ctrl+Left and Ctrl+Right in `./dev picker` or compare them with `./dev picker --themes` and recolour any scene in a local palette. The Rich renderer accepts the previous `aurora` name.
@@ -11,20 +13,6 @@
 - Preview and combine small published batches with `recursh sync --compact --dry-run` and `recursh sync --compact`.
 - Automatic sync can compact small batches in a lower-priority background thread while the shell continues recording history.
 - Apply late signed deletions to restored history with `recursh recovery reconcile`.
-
-### Changed
-
-- Inline search keeps dim completions at the cursor and moves the hostname into a right-aligned status alongside age, failures and match position. Status fields disappear as space runs out.
-- Group pending commands by encoded size and count during sync. Large backlogs produce fewer files, and small updates still flush immediately.
-
-### Fixed
-
-- Queue shell captures on the journal lock to reduce skipped commands during bursts of writes. The one-second hook deadline still applies.
-
-## [0.0.4] - 2026-12-21
-
-### Added
-
 - Use Indicis 0.0.6 to narrow fuzzy searches and prefix suggestions on indexed history.
 - Compact shows five matches with ages by default. Scroll through all matches and configure the visible rows and columns independently of the full list.
 - Shift-Tab cycles through all three layouts. Inline history navigation puts the cursor at the end of the selected command. F2 uses the available height for settings.
@@ -50,11 +38,13 @@
 
 ### Changed
 
+- Inline search keeps dim completions at the cursor and moves the hostname into a right-aligned status alongside age, failures and match position. Status fields disappear as space runs out.
+- Group pending commands by encoded size and count during sync. Large backlogs produce fewer files, and small updates still flush immediately.
 - Update AES-GCM to 0.11.1 and SHA-2 to 0.11.3 while preserving journal compatibility and import IDs.
 
 ### Fixed
 
-- Stagger journal lock retries to reduce skipped captures during bursts of concurrent writes.
+- Queue shell captures and stagger journal lock retries to reduce skipped commands during bursts of writes. The one-second hook deadline still applies.
 - Aurora keeps its animation timing while you preview or save picker settings. Changing motion starts the new effect.
 - Recheck peer access before accepting or copying commands. Refresh fuzzy matches after history changes in the host chooser.
 - Use the first PowerShell executable match when several Recursh installations are on PATH.
