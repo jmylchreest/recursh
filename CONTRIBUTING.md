@@ -52,4 +52,6 @@ See the [roadmap](TODO/README.md), [acceptance cases](docs/plan.md), [storage fo
 
 ## Releases
 
-Set the Actions secret `RELEASE_PR_TOKEN` to a token with contents and pull request write permissions for this repository. Run **Prepare release PR** on main. Review the version and changelog, merge after CI passes, then push a matching `vMAJOR.MINOR.PATCH` tag. The release workflow checks the version, builds Linux x86-64 and macOS x86-64 and ARM64 archives, verifies checksums and publishes a GitHub Release. The Arch binary recipe is generated from the Linux archive. macOS binaries are unsigned.
+Run **Prepare release PR** on main. The job uses GitHub’s built-in token with write access to contents and pull requests. Keep the repository’s default workflow permissions read-only and enable **Allow GitHub Actions to create and approve pull requests** under **Settings → Actions → General**.
+
+On the generated PR, select **Approve workflows to run** when prompted to start CI. Review the version and changelog, merge after CI passes, then push a matching `vMAJOR.MINOR.PATCH` tag. The release workflow checks the version, builds Linux x86-64 and macOS x86-64 and ARM64 archives, verifies checksums and publishes a GitHub Release. The Arch binary recipe is generated from the Linux archive. macOS binaries are unsigned.
