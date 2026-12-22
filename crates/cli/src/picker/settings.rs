@@ -4,6 +4,7 @@ use super::{
     table::Columns,
 };
 use crate::config::{Age, Column, Motion, Palette, Style};
+use crate::matching::Ranking;
 use anyhow::{Result, ensure};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use recursh_core::paths::Root;
@@ -46,6 +47,16 @@ fn save(path: &Path, ui: &Ui) -> Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => DocumentMut::new(),
         Err(e) => return Err(e.into()),
     };
+    ensure!(
+        doc.get("search").is_none_or(toml_edit::Item::is_table_like),
+        "invalid search table"
+    );
+    let item = &mut doc["search"]["ranking"];
+    let mut value = Value::from(name(ui.ranking));
+    if let Some(old) = item.as_value() {
+        *value.decor_mut() = old.decor().clone();
+    }
+    *item = toml_edit::Item::Value(value);
     let mut cols = toml_edit::Array::new();
     for field in ui.fields() {
         cols.push(name(field));
@@ -126,6 +137,16 @@ fn change(ui: &mut Ui, index: usize, back: bool, palettes: &[Palette]) {
             &[Style::Expanded, Style::Compact, Style::Inline],
             back,
         ),
+        i if i == 7 + FIELDS.len() => cycle(
+            &mut ui.ranking,
+            &[
+                Ranking::Balanced,
+                Ranking::Recent,
+                Ranking::Frequency,
+                Ranking::Relevance,
+            ],
+            back,
+        ),
         i => {
             let col = FIELDS[i - 7];
             let mut fields = ui.fields().to_vec();
@@ -167,6 +188,11 @@ fn rows(ui: &Ui) -> Vec<Row> {
             state(ui.fields().contains(&col)),
         ));
     }
+    list.extend([
+        Row::Text(String::new()),
+        Row::Section("Search"),
+        Row::Option("Fuzzy ranking".into(), name(ui.ranking)),
+    ]);
     list
 }
 impl Screen {
@@ -297,7 +323,7 @@ impl Screen {
                 KeyCode::Esc | KeyCode::F(2) => break,
                 KeyCode::Char('c' | 'g') if k.modifiers.contains(KeyModifiers::CONTROL) => break,
                 KeyCode::Up => index = index.saturating_sub(1),
-                KeyCode::Down => index = (index + 1).min(6 + FIELDS.len()),
+                KeyCode::Down => index = (index + 1).min(7 + FIELDS.len()),
                 KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') => {
                     change(&mut self.ui, index, k.code == KeyCode::Left, &palettes);
                     if index <= 2 {
@@ -367,12 +393,14 @@ mod tests {
         change(&mut ui, 3, true, &[]);
         change(&mut ui, 6, false, &[]);
         change(&mut ui, 10, false, &[]);
+        change(&mut ui, 7 + FIELDS.len(), false, &[]);
         save(&path, &ui)?;
         let data = fs::read_to_string(&path)?;
         assert!(data.contains("future=true"));
         assert!(data.contains("# note") && data.contains("scope='local'"));
         let saved = Config::parse(&data).ui;
         assert_eq!(saved.prompt.as_deref(), Some("test"));
+        assert_eq!(saved.ranking, Ranking::Recent);
         assert_eq!(saved.age, Age::Iso);
         assert_eq!(saved.style, Style::Compact);
         assert!(saved.fields().contains(&Column::Shell));

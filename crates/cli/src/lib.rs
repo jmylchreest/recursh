@@ -54,6 +54,9 @@ enum Action {
         /// Override the matching mode.
         #[arg(long, value_enum)]
         mode: Option<matching::Mode>,
+        /// Rank fuzzy matches (implies fuzzy mode).
+        #[arg(long, value_enum)]
+        ranking: Option<matching::Ranking>,
         /// Keep repeated executions.
         #[arg(long)]
         all: bool,
@@ -164,6 +167,8 @@ struct Scope {
 struct View {
     #[arg(skip)]
     mode: Option<matching::Mode>,
+    #[arg(skip)]
+    ranking: Option<matching::Ranking>,
     #[arg(skip)]
     picker_host: Option<String>,
     #[command(flatten)]
@@ -302,6 +307,7 @@ fn capture(store: &Store, id: &Identity, shell: &str) -> Result<()> {
 pub fn run() -> Result<()> {
     let action = Cli::parse().action.unwrap_or_else(|| Action::Search {
         mode: None,
+        ranking: None,
         interactive: io::stdin().is_terminal() && io::stdout().is_terminal(),
         query: String::new(),
         all: false,
@@ -493,12 +499,18 @@ fn read_history(action: Action, store: &Store, id: &Identity) -> Result<()> {
         Action::Recap(opts) => return opts.run(Some(history)),
         Action::Search {
             mode,
+            ranking,
             mut view,
             query,
             all,
             interactive,
         } => {
-            view.mode = mode;
+            ensure!(
+                ranking.is_none() || mode.is_none_or(|m| m == matching::Mode::Fuzzy),
+                "--ranking requires fuzzy matching"
+            );
+            view.mode = mode.or_else(|| ranking.map(|_| matching::Mode::Fuzzy));
+            view.ranking = ranking;
             (view, query, all, interactive, false)
         }
         Action::History { view } => (view, String::new(), true, false, false),

@@ -374,6 +374,11 @@ impl Screen {
                 }
                 Input::Key(k) if k.code == KeyCode::F(2) => {
                     self.settings(rows, query, *selected, view, all, live)?;
+                    if Some(self.ui.ranking) != view.ranking {
+                        *confirm = false;
+                        *selected = 0;
+                        break None;
+                    }
                     if live.changed()? {
                         break None;
                     }
@@ -1047,6 +1052,17 @@ fn edit_query(query: &mut String, key: event::KeyEvent) -> bool {
     editor::Editor::at_end(query).edit(query, key)
 }
 
+fn open_picker(view: &View, query: &str, widget: bool) -> Result<(Screen, crate::matching::Mode)> {
+    ensure!(!widget || !io::stdout().is_terminal(), "use Ctrl-R in Zsh");
+    let mut screen = Screen::open()?;
+    if let Some(ranking) = view.ranking {
+        screen.ui.ranking = ranking;
+    }
+    screen.editor.at = query.len();
+    let mode = view.mode.unwrap_or(screen.matcher.mode);
+    Ok((screen, mode))
+}
+
 pub fn pick(
     live: &mut LiveHistory<'_>,
     mut view: View,
@@ -1055,16 +1071,14 @@ pub fn pick(
     widget: bool,
     exchange: impl Fn() -> Result<Option<std::path::PathBuf>>,
 ) -> Result<Option<String>> {
-    ensure!(!widget || !io::stdout().is_terminal(), "use Ctrl-R in Zsh");
-    let mut screen = Screen::open()?;
-    screen.editor.at = query.len();
-    let mut mode = view.mode.unwrap_or(screen.matcher.mode);
+    let (mut screen, mut mode) = open_picker(&view, &query, widget)?;
     let mut selected = 0usize;
     let mut confirm = false;
     let fixed_host = scope::initial_hosts(&mut view)?;
     let mut deadline = Instant::now() + INTERVAL;
     let mut anchor: Option<(String, String, String)> = None;
     loop {
+        view.ranking = Some(screen.ui.ranking);
         let rows = screen.results(live, &view, &query, mode, all)?;
         if let Some(previous) = anchor.take() {
             let index = anchor_index(&rows, previous, all);
@@ -1084,7 +1098,9 @@ pub fn pick(
                 continue;
             }
             _ => {
-                anchor = rows.get(selected).map(identity);
+                if view.ranking == Some(screen.ui.ranking) {
+                    anchor = rows.get(selected).map(identity);
+                }
                 screen.refresh_history(live)?;
                 continue;
             }

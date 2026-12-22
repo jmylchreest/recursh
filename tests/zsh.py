@@ -252,6 +252,32 @@ def exercise(root):
         assert search("--mode", "fuzzy", "Git Sta") == ["Git Status"]
         assert search("--mode", "smart", "git sta @other") == ["git submodule status", "Git Status", "git status"]
         assert search("gsts") == []
+        assert search("--ranking", "recent", "--limit", "1", "frequent-") == ["echo frequent-two"]
+        assert search("--ranking", "frequency", "--limit", "1", "frequent-") == ["echo frequent-one"]
+        assert search("--ranking", "balanced", "--limit", "1", "frequent-") == ["echo frequent-one"]
+        assert search("--ranking", "relevance", "git sta") == search("--mode", "fuzzy", "git sta")
+        assert search("--ranking", "frequency", "--all", "frequent-").count("echo frequent-one") == 2
+        assert search("--ranking", "balanced", "") == search("")
+        capture("early restart", "remote")
+        capture("early restart", "remote")
+        capture("early restart")
+        capture("codex app-server daemon restart")
+        assert search("--ranking", "frequency", "--limit", "1", "restart @other") == ["codex app-server daemon restart"]
+        assert search("--ranking", "frequency", "--limit", "1", "restart") == ["early restart"]
+        send("frequent-\x12")
+        expect("[global] (other): frequent-")
+        send("\x1bOQ")
+        expect("Picker settings")
+        send("\x1b[B" * 13)
+        expect("> Fuzzy ranking")
+        send(" \r")
+        expect("[global] (other): frequent-")
+        send("\x1b[C")
+        expect("READY> echo frequent-two")
+        assert 'ranking = "recent"' in config.read_text()
+        send("\x15\r")
+        expect("READY> ")
+        config.write_text('[ui]\nstyle="compact"\n')
         send("gsts\x12")
         expect("[global] (other): gsts")
         send("\x06")

@@ -1,3 +1,5 @@
+mod ranking;
+use crate::matching::Ranking;
 mod ranges;
 use anyhow::{Context, Result, ensure};
 use clap::Args;
@@ -206,78 +208,121 @@ impl super::View {
             })?);
         }
         if !matcher.indexed() {
-            let limit = self.limit as usize;
-            let mut hits = Vec::new();
-            let mut seen = std::collections::HashSet::new();
-            let mut cutoff = None;
-            // Merge bounded batches so a better match can win even at the
-            // oldest end of history. Filter before collapsing executions.
-            let mut scores = std::collections::HashMap::new();
-            let mut sample = 0;
-            let mut cache = true;
-            narrow.prepare(&q.text);
-            let word = q
-                .text
-                .split_whitespace()
-                .max_by_key(|w| w.len())
-                .unwrap_or_default();
-            h.refine(&mut narrow.candidates, word, |e| {
-                if filtered && !self.matches(&e.event(), q) {
-                    return true;
-                }
-                // Avoid a hash lookup on every execution in mostly unique histories.
-                let score = if cache {
-                    let result = *scores
-                        .entry(e.command)
-                        .or_insert_with(|| matcher.penalty(e.command));
-                    sample += 1;
-                    cache = scores.len() < 16384 && (sample != 1024 || scores.len() < 980);
-                    result
-                } else {
-                    matcher.penalty(e.command)
-                };
-                let Some(score) = score else {
-                    return false;
-                };
-                let rank = (score, std::cmp::Reverse(e.start_us), e.writer, e.id);
-                if cutoff.is_some_and(|worst| rank >= worst) {
-                    return true;
-                }
-                hits.push((rank, e));
-                if hits.len() == 2 * limit.max(1024) {
-                    // Select the best half in linear time. If there are fewer
-                    // than limit distinct commands there, the tail still matters.
-                    hits.select_nth_unstable_by_key(limit, |row| row.0);
-                    if !all {
-                        seen.clear();
-                        if !hits[..limit].iter().all(|(_, e)| seen.insert(e.command)) {
-                            hits.sort_unstable_by_key(|row| row.0);
-                            seen.clear();
-                            hits.retain(|(_, e)| seen.insert(e.command));
-                        }
-                    }
-                    hits.truncate(limit);
-                    if hits.len() == limit {
-                        cutoff = hits.iter().map(|row| row.0).max();
-                    }
-                }
-                true
-            })?;
-            hits.sort_unstable_by_key(|row| row.0);
-            seen.clear();
-            return Ok(hits
-                .into_iter()
-                .map(|(_, e)| e)
-                .filter(|e| all || seen.insert(e.command))
-                .take(limit)
-                .map(recursh_core::Candidate::event)
-                .collect());
+            return self.fuzzy(h, q, matcher, all, narrow, filtered);
         }
         if filtered {
             Ok(h.recent(&q.text, self.limit as usize, !all, |e| self.matches(e, q))?)
         } else {
             Ok(h.search(&q.text, self.limit as usize, !all)?)
         }
+    }
+    fn fuzzy<'a>(
+        &self,
+        h: &'a History,
+        q: &Query,
+        matcher: &crate::matching::Matcher,
+        all: bool,
+        narrow: &mut Narrow,
+        filtered: bool,
+    ) -> Result<Vec<EventRef<'a>>> {
+        let ranking = self.ranking.unwrap_or(Ranking::Relevance);
+        let limit = self.limit as usize;
+        let mut hits = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut cutoff = None;
+        // Merge bounded batches so a better match can win even at the
+        // oldest end of history. Filter before collapsing executions.
+        let mut scores = std::collections::HashMap::new();
+        let mut sample = 0;
+        let mut cache = true;
+        narrow.prepare(&q.text);
+        let word = q
+            .text
+            .split_whitespace()
+            .max_by_key(|w| w.len())
+            .unwrap_or_default();
+        // Count across the entire eligible history before applying the result limit.
+        let counts = if matches!(ranking, Ranking::Frequency | Ranking::Balanced) {
+            let mut counts = ranking::Counts::new()?;
+            h.refine(&mut narrow.candidates, word, |e| {
+                (filtered && !self.matches(&e.event(), q)) || counts.record(e.command, matcher)
+            })?;
+            Some(counts)
+        } else {
+            None
+        };
+        h.refine(&mut narrow.candidates, word, |e| {
+            if filtered && !self.matches(&e.event(), q) {
+                return true;
+            }
+            // Avoid a hash lookup on every execution in mostly unique histories.
+            let priority = if let Some(counts) = &counts {
+                let Some(points) = counts.score(e, ranking) else {
+                    return false;
+                };
+                std::cmp::Reverse(points)
+            } else {
+                std::cmp::Reverse(0)
+            };
+            let score = if counts.is_some() {
+                Some((false, 0, 0, 0, 0))
+            } else if cache {
+                let result = *scores
+                    .entry(e.command)
+                    .or_insert_with(|| matcher.penalty(e.command));
+                sample += 1;
+                cache = scores.len() < 16384 && (sample != 1024 || scores.len() < 980);
+                result
+            } else {
+                matcher.penalty(e.command)
+            };
+            let Some(score) = score else {
+                return false;
+            };
+            let score = if ranking == Ranking::Recent {
+                (false, 0, 0, 0, 0)
+            } else {
+                score
+            };
+            let rank = (
+                priority,
+                score,
+                std::cmp::Reverse(e.start_us),
+                e.writer,
+                e.id,
+            );
+            if cutoff.is_some_and(|worst| rank >= worst) {
+                return true;
+            }
+            hits.push((rank, e));
+            if hits.len() == 2 * limit.max(1024) {
+                // Select the best half in linear time. If there are fewer
+                // than limit distinct commands there, the tail still matters.
+                hits.select_nth_unstable_by_key(limit, |row| row.0);
+                if !all {
+                    seen.clear();
+                    if !hits[..limit].iter().all(|(_, e)| seen.insert(e.command)) {
+                        hits.sort_unstable_by_key(|row| row.0);
+                        seen.clear();
+                        hits.retain(|(_, e)| seen.insert(e.command));
+                    }
+                }
+                hits.truncate(limit);
+                if hits.len() == limit {
+                    cutoff = hits.iter().map(|row| row.0).max();
+                }
+            }
+            true
+        })?;
+        hits.sort_unstable_by_key(|row| row.0);
+        seen.clear();
+        Ok(hits
+            .into_iter()
+            .map(|(_, e)| e)
+            .filter(|e| all || seen.insert(e.command))
+            .take(limit)
+            .map(recursh_core::Candidate::event)
+            .collect())
     }
     pub fn prepare(
         &mut self,

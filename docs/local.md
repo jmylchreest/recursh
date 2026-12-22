@@ -28,13 +28,24 @@ Ctrl-R searches the full history in scope and shows up to 10,000 matches. Extend
 
 The picker starts in fuzzy mode. Press Ctrl-F to switch modes without losing the query.
 
-- `fuzzy` matches each fragment in character order. Try `gsts` for `git status`. Exact commands come first, followed by matches with fewer scattered fragments, smaller gaps, matching case and earlier positions. Recency breaks ties.
+- `fuzzy` matches each fragment in character order. Try `gsts` for `git status`.
 - `literal` requires contiguous, case-sensitive fragments in any order.
 - `smart` works like literal search but ignores case for lowercase queries. Fuzzy uses the same case rule. Uppercase in a search fragment makes all fragments case-sensitive.
 
 Non-interactive `recursh search` defaults to literal matching. Use `recursh search --mode fuzzy gsts` to rank results. The separate `--literal` flag disables inline filter syntax.
 
-Search applies filters before selecting the newest occurrence of each command. Use `--all` for repeats. History always includes repeats. Stats counts executions by exact command.
+Choose **F2 → Search → Fuzzy ranking** and press Enter to save and reorder the current search. Empty queries, smart and literal searches stay newest first.
+
+| Ranking | How fuzzy matches are ordered |
+| --- | --- |
+| `balanced` (picker default) | Exact commands first. Whole words score 50, substrings 35 and scattered matches up to 15. Recency adds up to 30 points and halves every 24 hours. Frequency adds up to 15 points logarithmically, capped at 256 runs. The current directory adds 5. |
+| `recent` | Newest execution first, including scattered matches. |
+| `frequency` | Most executions of the same command text in scope, then newest. |
+| `relevance` | Original fuzzy order. Exact commands first, then fewer scattered fragments, smaller gaps, matching case, earlier positions and finally recency. |
+
+Try `recursh search --ranking balanced restart` to compare without changing the picker. The flag implies fuzzy mode. Scripts using `--mode fuzzy` alone retain relevance order.
+
+Search applies filters before counting executions and selecting the highest-ranked occurrence of each command. Use `--all` for repeats. History always includes repeats. Stats counts executions by exact command.
 
 The standalone picker prints your selection. In the shell widget, Enter puts the selection on the command line for editing. Right Arrow does the same when the cursor is at the end of the query. Multiline commands require confirmation.
 
@@ -106,6 +117,7 @@ Create `config.toml` in the config directory shown by `recursh status --verbose`
 [search]
 scope = "global" # global or local
 mode = "fuzzy" # picker only, fuzzy, literal or smart
+ranking = "balanced" # fuzzy picker only, balanced, recent, frequency or relevance
 # hosts = ["atlas", "luna"] # initial picker filter, all hosts by default
 
 [ui]

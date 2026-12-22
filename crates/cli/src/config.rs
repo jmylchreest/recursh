@@ -16,6 +16,7 @@ pub struct Search {
 }
 #[derive(Default, Clone)]
 pub struct Ui {
+    pub ranking: crate::matching::Ranking,
     pub age: Age,
     pub palette: Palette,
     pub theme: Theme,
@@ -155,6 +156,7 @@ impl Config {
                 hosts: field(&mut search, "hosts"),
             },
             ui: Ui {
+                ranking: field(&mut search, "ranking"),
                 age: field(&mut ui, "age"),
                 palette: field(&mut ui, "palette"),
                 theme: field(&mut ui, "theme"),
@@ -229,6 +231,7 @@ mod tests {
             [search]
             scope = "local"
             mode = "new-mode"
+            ranking = "unknown"
             hosts = ["atlas"]
             [ui]
             theme = "plain"
@@ -243,6 +246,7 @@ mod tests {
         assert!(config.search.local_only);
         assert_eq!(config.search.hosts, ["atlas"]);
         assert_eq!(config.search.mode, crate::matching::Mode::Fuzzy);
+        assert_eq!(config.ui.ranking, crate::matching::Ranking::Balanced);
         assert_eq!(config.ui.theme, Theme::Plain);
         assert_eq!(config.ui.motion, Motion::Ambient);
         assert_eq!(config.ui.age, Age::Auto);
