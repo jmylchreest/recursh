@@ -1,7 +1,7 @@
 //! Signed inventories pin the last observed publication independently of receipt time.
 use super::{
-    BAD, Batch, Deserialize, Error, File, HashSet, Public, Result, Roster, Serialize, Session,
-    Signed, Write, decode, digest, encode, fs, now, read,
+    BAD, Batch, Checkpoint, Deserialize, Error, File, HashSet, Public, Result, Roster, Serialize,
+    Session, Signed, Write, decode, digest, encode, fs, now, read,
 };
 use std::collections::{BTreeSet, HashMap};
 
@@ -26,7 +26,7 @@ impl Session<'_> {
         };
         if !path.try_exists()? {
             if previous.is_some() {
-                return Err(Error::Exchange("previously seen checkpoint missing"));
+                return Err(Error::Checkpoint(Checkpoint::Missing));
             }
             return Ok(None);
         }
@@ -46,7 +46,7 @@ impl Session<'_> {
                 let old: Signed<Inventory> = decode(&bytes)?;
                 old.verify(p)?;
                 if old.body.sequence >= inv.sequence {
-                    return Err(Error::Exchange("checkpoint rollback or conflict"));
+                    return Err(Error::Checkpoint(Checkpoint::Rollback));
                 }
             }
             self.store.validate(self.id)?;

@@ -185,7 +185,7 @@ On true-colour terminals the expanded Rich picker puts the query in a padded pan
 
 The left margin marks the selection with `>` and failed commands with `!`. A long selection continues on an indented line. A dim ellipsis marks hidden text. Press `?` in the expanded list for the full command, start time, duration, exit code, host, shell and directory. Press `c` to copy the original command, including line breaks. Scroll with the arrows, then press `?` or Escape to return. Use Alt+? to search for a literal question mark. In compact and inline views, just type `?`. In the shell, Right Arrow inserts the full original command for editing. Multiline commands still require confirmation.
 
-Local copies use `wl-copy` on Wayland, `xclip` on X11 or `pbcopy` on macOS. The dialog closes when the helper succeeds. Over SSH or without a helper, it closes after sending an OSC 52 request. Your terminal can ignore that request. Use your terminal’s paste shortcut to paste into the search prompt. Bracketed paste treats tabs and line breaks as spaces.
+Local copies use `wl-copy` on Wayland, `xclip` on X11 or `pbcopy` on macOS. The dialog closes when the helper succeeds. Over SSH or without a helper, it closes after sending an OSC 52 request. A nonempty `SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY` counts as remote and skips the local helper. Your terminal can ignore that request. Use your terminal’s paste shortcut to paste into the search prompt. Bracketed paste treats tabs and line breaks as spaces.
 
 A custom prompt keeps the input on one line. The prompt accepts literal text, `{host}` and `{scope}`. The picker prefixes the active scope if you omit `{scope}`. The selected host takes up to 12 columns and defaults to `recursh` when unknown. For a fixed label after the scope, try `prompt = "(recursh): "` and `context = "host-age"`. This puts the host and age on the right when space permits in inline view.
 
@@ -247,7 +247,7 @@ recursh recap --demo --html > recap.html
 recursh recap --demo --export > recap.ndjson
 ```
 
-Recap automatically uses Fine graphics (4 × 8 pixels per cell) on supported local terminals. SSH, multiplexers and other RGB terminals use half-block animation.
+Recap uses Fine graphics (4 × 8 pixels per cell) on supported local terminals when Motion is Auto or Fine and the renderer is Rich. SSH, multiplexers, a non-Rich renderer, `motion = "off"`, `"subtle"` or `"ambient"`, and other RGB terminals use half-block animation.
 
 The default is the current UTC year and your search scope. Space pauses, Left and Right switch cards and Q exits. Redirected output, `NO_COLOR` and limited terminals get a text summary unless you request a specific format.
 

@@ -10,6 +10,7 @@ mod stats;
 use stats::Stats;
 use time::OffsetDateTime;
 
+use crate::config::{Motion, Theme};
 use anyhow::Result;
 use crossterm::{
     cursor::{Hide, MoveTo, Show},
@@ -83,6 +84,7 @@ fn draw(
     recap: &Recap,
     tick: u16,
     previous: &mut Vec<Rgb>,
+    current: &mut Vec<Rgb>,
     paused: bool,
 ) -> Result<()> {
     let (cols, rows) = terminal::size()?;
@@ -101,16 +103,17 @@ fn draw(
         return Ok(());
     }
     let scale = if screen.fine { 4 } else { 1 };
-    let pixels = scene::paint(
+    scene::paint_into(
         &recap.landscape,
         usize::from(w * scale),
         usize::from(h * scale),
         f32::from(tick) / 15.,
+        current,
     );
     let x = (cols - w) / 2;
     let y = (rows - h) / 2;
     let col = if w < 70 { 2 } else { 5 };
-    if previous.len() != pixels.len() || tick.is_multiple_of(60) {
+    if previous.len() != current.len() || tick.is_multiple_of(60) {
         previous.clear();
         queue!(out, terminal::Clear(terminal::ClearType::All))?;
     }
@@ -119,14 +122,14 @@ fn draw(
         crate::picker::glow::pixels::transmit(
             &mut out,
             IMAGE,
-            pixels.as_flattened(),
+            current.as_flattened(),
             (w * scale, h * scale * 2),
             (w, h),
         )?;
     } else {
-        blocks(&mut out, previous, &pixels, (x, y), (w, h))?;
+        blocks(&mut out, previous, current, (x, y), (w, h))?;
     }
-    *previous = pixels;
+    std::mem::swap(previous, current);
     captions(&mut out, recap, tick, paused, (x, y), (w, h), col)?;
     let mut stdout = io::stdout().lock();
     stdout.write_all(&out)?;
@@ -197,18 +200,26 @@ fn captions(
     )?;
     Ok(())
 }
+// Recap resolves graphics the way the picker does: an explicit motion choice
+// wins over Auto, and only the Rich renderer draws pixel graphics.
+fn fine() -> bool {
+    let config = crate::config::Config::load().ok();
+    let requested = config.as_ref().map_or(Motion::Auto, |c| c.ui.motion);
+    let rich = config.as_ref().is_none_or(|c| c.ui.theme == Theme::Rich);
+    rich && matches!(requested, Motion::Auto | Motion::Fine)
+        && crate::picker::session::Session::detect().pixels(requested)
+}
 fn play(recap: &Recap) -> Result<()> {
     terminal::enable_raw_mode()?;
-    let screen = Screen {
-        fine: crate::picker::session::Session::detect().pixels(crate::config::Motion::Auto),
-    };
+    let screen = Screen { fine: fine() };
     execute!(io::stdout(), EnterAlternateScreen, Hide)?;
     let mut previous = vec![];
+    let mut current = vec![];
     let mut tick = 0u16;
     let mut paused = false;
     loop {
         let start = Instant::now();
-        draw(&screen, recap, tick, &mut previous, paused)?;
+        draw(&screen, recap, tick, &mut previous, &mut current, paused)?;
         let delay = if paused {
             Duration::from_hours(1)
         } else {

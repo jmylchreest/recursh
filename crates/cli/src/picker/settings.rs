@@ -210,6 +210,9 @@ fn next_group(rows: &[Row], focus: usize, back: bool) -> usize {
             _ => {}
         }
     }
+    if starts.is_empty() {
+        return 0;
+    }
     let current = starts
         .partition_point(|(i, _)| *i < focus)
         .saturating_sub(1);

@@ -332,6 +332,9 @@ fn checkpoint_detects_missing_and_rollback() {
         );
         let piped = b.run(Operation::Devices).unwrap();
         assert!(piped.contains(&format!("batches=-  missing=-  {expected}")));
+        // A damaged checkpoint must not abort the listing for every device.
+        let files = b.run(Operation::Files(None)).unwrap();
+        assert!(files.contains(expected), "{files}");
     };
     fs::remove_file(&checkpoint).unwrap();
     check_status("checkpoint missing");
@@ -766,7 +769,7 @@ fn retained_names_follow_execution_time_and_reject_collisions() {
     let cache = tmp
         .path()
         .join("a")
-        .join(format!("observed-hosts-v1-{}", b.id.writer()));
+        .join(format!("observed-hosts-v2-{}", b.id.writer()));
     let sealed = fs::read(&cache).unwrap();
     assert!(!String::from_utf8_lossy(&sealed).contains("new-example"));
     a.run(Operation::Overview).unwrap();
@@ -779,4 +782,165 @@ fn retained_names_follow_execution_time_and_reject_collisions() {
             .unwrap()
             .contains("new-example")
     );
+}
+
+#[test]
+fn observed_names_do_not_outlive_the_batches_that_carried_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Host::new(tmp.path(), "a");
+    let b = Host::new(tmp.path(), "b");
+    a.run(Operation::CreateGroup).unwrap();
+    b.run(Operation::Join(a.pin())).unwrap();
+    a.run(Operation::Approve(b.pin())).unwrap();
+    b.run(Operation::Sync).unwrap();
+    b.record_at("gone", "purged-example", 10);
+    b.run(Operation::Sync).unwrap();
+    assert!(
+        a.run(Operation::Overview)
+            .unwrap()
+            .contains("purged-example")
+    );
+    let id = b
+        .store
+        .history(&b.id, &b.key)
+        .unwrap()
+        .events()
+        .next()
+        .unwrap()
+        .id
+        .to_owned();
+    b.run(Operation::Purge(id, false)).unwrap();
+    let table = a.run(Operation::Overview).unwrap();
+    assert!(!table.contains("purged-example"), "{table}");
+    assert!(
+        a.run(Operation::Info(Some("purged-example".into())))
+            .is_err()
+    );
+}
+
+#[test]
+fn unauthenticated_batches_are_reported_and_never_starve_discovery() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Host::new(tmp.path(), "a");
+    let b = Host::new(tmp.path(), "b");
+    a.run(Operation::CreateGroup).unwrap();
+    b.run(Operation::Join(a.pin())).unwrap();
+    a.run(Operation::Approve(b.pin())).unwrap();
+    b.run(Operation::Sync).unwrap();
+    for (command, host, time) in [
+        ("one", "kept-one", 10),
+        ("two", "kept-two", 20),
+        ("three", "bad-one", 30),
+        ("four", "bad-two", 40),
+        ("five", "bad-three", 50),
+        ("six", "bad-four", 60),
+    ] {
+        b.record_at(command, host, time);
+        b.run(Operation::Sync).unwrap();
+    }
+    // Damage the four most recently written batches so they lead the probe order.
+    let mut published: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(&a.dir)
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            (path.metadata().unwrap().modified().unwrap(), path)
+        })
+        .filter(|(_, path)| path.extension().is_some_and(|ext| ext == "batch"))
+        .collect();
+    published.sort_by_key(|(modified, _)| *modified);
+    assert_eq!(published.len(), 6);
+    for (_, path) in published.iter().rev().take(4) {
+        let mut bytes = fs::read(path).unwrap();
+        bytes.push(0);
+        fs::write(path, bytes).unwrap();
+    }
+    let first = a.run(Operation::Overview).unwrap();
+    assert!(first.contains("unauthenticated"), "{first}");
+    // The rejected batches stop consuming probes, so a later inspection reaches
+    // the batches that were never examined.
+    let second = a.run(Operation::Overview).unwrap();
+    assert!(second.contains("unauthenticated"), "{second}");
+    assert!(a.run(Operation::Info(Some("kept-one".into()))).is_ok());
+    assert!(a.run(Operation::Info(Some("kept-two".into()))).is_ok());
+    assert!(a.run(Operation::Info(Some("bad-one".into()))).is_err());
+    let files = a.run(Operation::Files(Some(b.pin()))).unwrap();
+    assert!(files.contains(".batch  unauthenticated"), "{files}");
+}
+
+#[test]
+fn an_unwritable_name_cache_does_not_hide_a_valid_inventory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Host::new(tmp.path(), "a");
+    let b = Host::new(tmp.path(), "b");
+    a.run(Operation::CreateGroup).unwrap();
+    b.run(Operation::Join(a.pin())).unwrap();
+    a.run(Operation::Approve(b.pin())).unwrap();
+    b.run(Operation::Sync).unwrap();
+    b.record_at("sample", "blocked-example", 10);
+    b.run(Operation::Sync).unwrap();
+    // A directory where the cache belongs makes every replacement fail.
+    fs::create_dir(
+        tmp.path()
+            .join("a")
+            .join(format!("observed-hosts-v2-{}", b.id.writer())),
+    )
+    .unwrap();
+    let table = a.run(Operation::Overview).unwrap();
+    assert!(table.contains("blocked-example"), "{table}");
+    assert!(table.contains("complete"), "{table}");
+    let files = a.run(Operation::Files(Some(b.pin()))).unwrap();
+    assert!(files.contains(".batch"), "{files}");
+}
+
+#[test]
+fn a_damaged_local_batch_is_reported_instead_of_complete() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Host::new(tmp.path(), "a");
+    let b = Host::new(tmp.path(), "b");
+    a.run(Operation::CreateGroup).unwrap();
+    b.run(Operation::Join(a.pin())).unwrap();
+    a.run(Operation::Approve(b.pin())).unwrap();
+    b.run(Operation::Sync).unwrap();
+    a.record_at("mine", "local-example", 10);
+    a.run(Operation::Sync).unwrap();
+    let healthy = a.run(Operation::Overview).unwrap();
+    assert!(healthy.contains("complete"), "{healthy}");
+    // The local row keeps the operating system hostname, never a recorded one.
+    assert!(!healthy.contains("local-example"), "{healthy}");
+    let path = fs::read_dir(&a.dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "batch"))
+        .unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.push(0);
+    fs::write(&path, bytes).unwrap();
+    let table = a.run(Operation::Overview).unwrap();
+    assert!(table.contains("unauthenticated"), "{table}");
+    let files = a.run(Operation::Files(None)).unwrap();
+    assert!(files.contains(".batch  unauthenticated"), "{files}");
+}
+
+#[test]
+fn a_revoked_installation_drops_its_own_derived_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Host::new(tmp.path(), "a");
+    let b = Host::new(tmp.path(), "b");
+    a.run(Operation::CreateGroup).unwrap();
+    b.run(Operation::Join(a.pin())).unwrap();
+    a.run(Operation::Approve(b.pin())).unwrap();
+    b.run(Operation::Sync).unwrap();
+    b.record_at("mine", "revoked-example", 10);
+    b.run(Operation::Sync).unwrap();
+    let cache = tmp
+        .path()
+        .join("b")
+        .join(format!("observed-hosts-v2-{}", b.id.writer()));
+    b.run(Operation::Overview).unwrap();
+    assert!(cache.exists());
+    a.run(Operation::Revoke(b.pin())).unwrap();
+    // A failed sync records the removal before it reports the revocation.
+    assert!(b.run(Operation::Sync).is_err());
+    assert!(b.run(Operation::Overview).unwrap().contains("revoked"));
+    assert!(!cache.exists());
 }

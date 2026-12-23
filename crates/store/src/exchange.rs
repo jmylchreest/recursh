@@ -1,6 +1,6 @@
 //! Opt-in directory exchange. Only signed public documents and sealed batches
 //! cross the boundary. The trust anchor and publication cursor stay local.
-use super::{Error, Event, History, Identity, Key, Result, Store, open, random, seal};
+use super::{Checkpoint, Error, Event, History, Identity, Key, Result, Store, open, random, seal};
 mod admin;
 mod checkpoint;
 mod compact;
@@ -613,7 +613,7 @@ impl Session<'_> {
         self.store.validate(self.id)?;
         next.roster.publish(&self.dir, &self.device)?;
         self.commit(&next)?;
-        self.list(Some(&next))
+        self.overview(Some(&next), false)
     }
 
     fn sync(&self, mut group: Group, limits: BatchLimits) -> Result<(String, usize)> {
@@ -919,7 +919,9 @@ impl Store {
                 }
                 g.automatic = auto;
                 s.commit(&g)?;
-                Ok(self.summary(id, key)?.progress())
+                // Report the committed mode in the same shape as `sync --status`.
+                let current = self.group(key)?;
+                s.progress(current.as_ref())
             }
             Operation::Tick => {
                 let g = group.ok_or(MISSING)?;
@@ -947,7 +949,7 @@ impl Store {
                 let next = s.cursor(roster)?;
                 next.roster.publish(&s.dir, &s.device)?;
                 s.commit(&next)?;
-                s.list(Some(&next))
+                s.overview(Some(&next), false)
             }
             Operation::Join(owner) => s.invite(&owner, group.as_ref()),
             Operation::Approve(pin) => s.pair(&pin, &group.ok_or(MISSING)?),

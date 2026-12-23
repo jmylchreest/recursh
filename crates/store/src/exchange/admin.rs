@@ -215,16 +215,6 @@ impl Session<'_> {
             p.fingerprint()?
         ))
     }
-    pub(super) fn list(&self, g: Option<&Group>) -> Result<String> {
-        let names = self.store.names(self.key)?;
-        let excluded = self.excluded()?;
-        let lines = self
-            .devices(g)
-            .into_iter()
-            .map(|p| self.describe(g, p, &names, &excluded))
-            .collect::<Result<Vec<_>>>()?;
-        Ok(lines.join("\n"))
-    }
     pub(super) fn rename(
         &self,
         g: Option<&Group>,
