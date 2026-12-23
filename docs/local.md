@@ -189,7 +189,9 @@ Local copies use `wl-copy` on Wayland, `xclip` on X11 or `pbcopy` on macOS. The 
 
 A custom prompt keeps the input on one line. The prompt accepts literal text, `{host}` and `{scope}`. The picker prefixes the active scope if you omit `{scope}`. The selected host takes up to 12 columns and defaults to `recursh` when unknown. For a fixed label after the scope, try `prompt = "(recursh): "` and `context = "host-age"`. This puts the host and age on the right when space permits in inline view.
 
-By default, Rich uses Fine in the expanded panel when the terminal supports pixel graphics. Compact prompts and other true-colour terminals use Subtle, which briefly lights the prompt as you type. Slow loads and refreshes show a working line after 120 ms. Large searches can show the same indicator. It disappears as soon as the work finishes. Amber signals no match. Set `motion = "off"` for a still bar or `"ambient"` for a gentle continuous wave. Use `motion = "fine"` to force the selected animation.
+With Motion set to Auto, SSH sessions keep the picker and working indicator still. Recursh checks for a nonempty `SSH_CONNECTION`, `SSH_CLIENT` or `SSH_TTY`. A persistent multiplexer may retain the environment of an earlier session. Explicit motion settings override Auto. In F2, the Rich renderer shows the resolved motion and session beside Auto. Tab and Shift-Tab jump between settings groups. Enter saves your choice, so Auto adapts again in the next session.
+
+Locally, Auto uses Fine in the expanded Rich panel when the terminal supports pixel graphics. Zellij, tmux and GNU Screen use Subtle with Auto. Compact prompts and other true-colour terminals use Subtle, which briefly lights the prompt as you type. Slow loads and refreshes show a working line after 120 ms. Large searches can show the same indicator. It disappears as soon as the work finishes. Amber signals no match. Set `motion = "off"` for a still bar or `"ambient"` for a gentle continuous wave. Use `motion = "fine"` to force the selected animation.
 
 Fine draws a higher resolution image behind the expanded input panel on terminals advertising `xterm-kitty`, `xterm-ghostty` or `wezterm`. Choosing Fine explicitly enables four quadrants per cell in compact and inline prompts, in tmux, screen and Zellij, and on other true-colour terminals. The palette sets the Rich header and prompt colours.
 
@@ -244,6 +246,8 @@ recursh recap --plain
 recursh recap --demo --html > recap.html
 recursh recap --demo --export > recap.ndjson
 ```
+
+Recap automatically uses Fine graphics (4 × 8 pixels per cell) on supported local terminals. SSH, multiplexers and other RGB terminals use half-block animation.
 
 The default is the current UTC year and your search scope. Space pauses, Left and Right switch cards and Q exits. Redirected output, `NO_COLOR` and limited terminals get a text summary unless you request a specific format.
 

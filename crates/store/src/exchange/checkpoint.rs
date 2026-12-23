@@ -6,16 +6,16 @@ use super::{
 use std::collections::{BTreeSet, HashMap};
 
 #[derive(Serialize, Deserialize)]
-struct Inventory {
+pub(super) struct Inventory {
     owner: String,
     writer: String,
-    revision: usize,
+    pub(super) revision: usize,
     sequence: u64,
     issued: u64,
-    objects: BTreeSet<String>,
+    pub(super) objects: BTreeSet<String>,
 }
 impl Session<'_> {
-    fn inventory(&self, r: &Roster, p: &Public) -> Result<Option<Inventory>> {
+    pub(super) fn inventory(&self, r: &Roster, p: &Public) -> Result<Option<Inventory>> {
         let name = format!("{}-{}.checkpoint", r.owner, p.writer);
         let path = self.dir.join(&name);
         let pin = self.store.0.join(&name);
@@ -54,7 +54,7 @@ impl Session<'_> {
         }
         Ok(Some(inv))
     }
-    fn missing(&self, r: &Roster, inv: &Inventory) -> Result<usize> {
+    pub(super) fn missing(&self, r: &Roster, inv: &Inventory) -> Result<usize> {
         let mut missing = 0;
         for hash in &inv.objects {
             super::check_pin(hash)?;

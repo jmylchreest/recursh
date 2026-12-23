@@ -1666,6 +1666,7 @@ dependencies = [
  "age",
  "argon2",
  "ed25519-dalek",
+ "gethostname",
  "getrandom",
  "hex",
  "libc",

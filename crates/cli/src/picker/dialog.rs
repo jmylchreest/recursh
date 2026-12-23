@@ -31,7 +31,7 @@ impl Dialog {
     fn width(self, columns: u16) -> u16 {
         match self {
             Self::Details => columns.saturating_sub(4).clamp(1, 96),
-            Self::Settings => columns.saturating_sub(1).clamp(1, 64),
+            Self::Settings => columns.saturating_sub(1).clamp(1, 52),
         }
     }
 
@@ -111,7 +111,7 @@ fn details(e: &EventRef<'_>, width: u16) -> Vec<Row> {
 
 fn desktop_clipboard() -> Option<std::process::Command> {
     use std::{env::var_os, process::Command};
-    if var_os("SSH_CONNECTION").is_some() || var_os("SSH_TTY").is_some() {
+    if super::session::Session::detect().is_remote() {
         return None;
     }
     if cfg!(target_os = "macos") {
@@ -283,24 +283,26 @@ impl Screen {
         Ok(())
     }
 
-    pub(super) fn dialog(
-        &mut self,
-        mut frame: Vec<u8>,
-        dialog: Dialog,
-        body: &[Row],
-        focus: usize,
-        hint: &str,
-    ) -> Result<()> {
-        let (w, h) = terminal::size()?;
-        let width = dialog.width(w);
-        let inner = width.saturating_sub(4);
+    pub(super) const fn dialog_reserve(&self, h: u16) -> u16 {
+        if h >= 16 { self.reserved(h) } else { 0 }
+    }
+
+    fn dialog_spacing(&self, dialog: Dialog, h: u16, rows: usize) -> (u16, u16) {
         // Leave the prompt visible when the terminal has room for a live preview.
-        let reserve = if h >= 16 { self.reserved(h) } else { 0 };
+        let mut reserve = self.dialog_reserve(h);
+        let mut margin = 1;
+        if matches!(dialog, Dialog::Settings) && rows + 4 > usize::from(h.saturating_sub(reserve)) {
+            // On a 24-row display trade blank lines for the last options.
+            margin = 0;
+            if self.panel_height > 0 {
+                reserve = reserve.saturating_sub(1);
+            }
+        }
+        (reserve, margin)
+    }
+
+    fn dialog_top(&self, h: u16, height: u16, reserve: u16) -> u16 {
         let available = h.saturating_sub(reserve);
-        let count = usize::from(available.saturating_sub(4).max(1)).min(body.len());
-        let first = (focus + 1).saturating_sub(count);
-        let height = (u16::try_from(count)? + 4).min(available);
-        let x = w.saturating_sub(width) / 2;
         let lower = if self.ui.position == super::Position::Below {
             reserve
         } else {
@@ -314,6 +316,33 @@ impl Screen {
         {
             y = y.min(header - height - 1);
         }
+        y
+    }
+
+    pub(super) fn dialog(
+        &mut self,
+        mut frame: Vec<u8>,
+        dialog: Dialog,
+        body: &[Row],
+        focus: usize,
+        hint: &str,
+    ) -> Result<()> {
+        let (w, h) = terminal::size()?;
+        let width = dialog.width(w);
+        let inner = width.saturating_sub(4);
+        let (reserve, margin) = self.dialog_spacing(dialog, h, body.len());
+        let available = h.saturating_sub(reserve);
+        let overhead = 2 + 2 * margin;
+        let count = usize::from(available.saturating_sub(overhead).max(1)).min(body.len());
+        let first = match dialog {
+            Dialog::Settings => focus
+                .saturating_sub(count / 2)
+                .min(body.len().saturating_sub(count)),
+            Dialog::Details => (focus + 1).saturating_sub(count),
+        };
+        let height = (u16::try_from(count)? + overhead).min(available);
+        let x = w.saturating_sub(width) / 2;
+        let y = self.dialog_top(h, height, reserve);
         let glow = self.glow.as_ref();
         let styled = self.styled;
         queue!(frame, Hide)?;
@@ -326,12 +355,12 @@ impl Screen {
                 pair(dialog.title(), "Esc", inner)
             } else if i == height - 1 && height > 1 {
                 clip(hint, inner + 1)
-            } else if (i == 1 || i == height.saturating_sub(2)) && height >= 5 {
+            } else if (i == 1 || i == height.saturating_sub(2)) && height >= 5 && margin > 0 {
                 String::new()
             } else {
                 let index = first
                     + usize::from(if height >= 5 {
-                        i - 2
+                        i - 1 - margin
                     } else {
                         i.saturating_sub(1)
                     });

@@ -1,9 +1,10 @@
 //! The input stays one text run so styling never splits a grapheme.
 //! Only the empty trailing cells need individually positioned highlights.
 mod curtain;
-mod pixels;
+pub mod pixels;
 mod scene;
 use super::palette::{Colors, bright};
+use super::session::Session;
 use crate::config::{Motion, Theme, Ui};
 use crossterm::{
     cursor::{MoveTo, MoveToColumn},
@@ -48,6 +49,7 @@ pub(super) struct Playback {
 }
 
 pub struct Glow {
+    session: Session,
     motion: Motion,
     light: bool,
     origin: Instant,
@@ -82,7 +84,8 @@ impl Glow {
         let colors = Colors::resolve(&ui.palette, light);
         let mut glow = Self::with_palette(ui.motion, bright(colors.base));
         glow.colors = colors;
-        glow.pixels = ui.motion != Motion::Off && pixels::supported();
+        glow.session = Session::detect();
+        glow.pixels = glow.session.pixels(ui.motion);
         Some(glow)
     }
     fn with_palette(motion: Motion, light: bool) -> Self {
@@ -100,6 +103,7 @@ impl Glow {
         let start = Instant::now();
         let phase = Duration::from_secs_f32(crate::recap::noise(seed) * 300.);
         Self {
+            session: Session::default(),
             motion,
             light,
             colors: Colors::standard(light),
@@ -122,15 +126,19 @@ impl Glow {
             next: None,
         }
     }
-    const fn effect(&self) -> Motion {
+    pub(super) const fn effect(&self) -> Motion {
         self.effect_for(self.padding.is_some())
     }
     const fn effect_for(&self, padded: bool) -> Motion {
-        match self.motion {
+        match self.session.motion(self.motion) {
             Motion::Auto if self.pixels && padded => Motion::Fine,
             Motion::Auto => Motion::Subtle,
             other => other,
         }
+    }
+
+    pub(super) fn session_label(&self) -> String {
+        self.session.label()
     }
 
     pub(super) fn motion_changed(&self, ui: &Ui) -> bool {
@@ -442,7 +450,7 @@ impl Glow {
     fn column(&self, col: f32, elapsed: Duration, clock: f32) -> impl Fn(f32) -> Rgb + '_ {
         let base = self.base();
         let t = elapsed.as_secs_f32();
-        let phase = if self.motion == Motion::Off {
+        let phase = if self.effect() == Motion::Off {
             1.
         } else {
             (t / self.pulse.duration().as_secs_f32().max(0.001)).min(1.)

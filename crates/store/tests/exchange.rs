@@ -676,3 +676,45 @@ fn interrupted_compaction_keeps_one_view_across_checkpoint_switch() {
         "Nothing to compact"
     );
 }
+
+#[test]
+fn device_overview_and_checkpoint_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Host::new(tmp.path(), "a");
+    let b = Host::new(tmp.path(), "b");
+    a.run(Operation::CreateGroup).unwrap();
+    assert!(a.run(Operation::Pairing).unwrap().contains(&a.pin()));
+    b.run(Operation::Join(a.pin())).unwrap();
+    assert!(b.run(Operation::Pairing).unwrap().contains(&b.pin()));
+    a.run(Operation::Approve(b.pin())).unwrap();
+    b.run(Operation::Sync).unwrap();
+    b.record("echo sample");
+    b.run(Operation::Sync).unwrap();
+    let table = a.run(Operation::Overview).unwrap();
+    assert!(table.contains("HOSTNAME") && table.contains("laptop") && table.contains("complete"));
+    assert!(a.run(Operation::Progress).unwrap().contains(&table));
+    let host = Some("laptop".to_owned());
+    assert!(
+        a.run(Operation::Info(host.clone()))
+            .unwrap()
+            .contains(&b.pin())
+    );
+    let files = a.run(Operation::Files(host)).unwrap();
+    assert!(files.contains(b.id.writer()) && !files.contains(a.id.writer()));
+    let filename = files
+        .lines()
+        .find(|line| {
+            Path::new(line)
+                .extension()
+                .is_some_and(|ext| ext == "batch")
+        })
+        .unwrap()
+        .trim();
+    fs::remove_file(a.dir.join(filename)).unwrap();
+    assert!(a.run(Operation::Overview).unwrap().contains("incomplete"));
+    assert!(
+        a.run(Operation::Files(Some(b.pin())))
+            .unwrap()
+            .contains(".batch  missing")
+    );
+}

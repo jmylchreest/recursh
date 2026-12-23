@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- Show observed hostnames, roles and checkpoint availability in `devices` and `sync --status`. Add `devices files` to map published batches to writers and `devices pair` for guided pairing.
+
+### Changed
+
+- Use Fine graphics for interactive Recap on supported local terminals.
+- Keep Auto motion still over SSH. F2 shows how Auto resolves in the current Rich picker and supports Tab and Shift-Tab between settings groups.
+
 ## [0.0.4] - 2026-12-22
 
 ### Added

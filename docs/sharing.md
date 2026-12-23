@@ -20,6 +20,22 @@ Recursh writes files for your transport to deliver. Wait for those files to arri
 
 Run `echo shared-example` on the first machine, then `recursh sync`. Once the files arrive, try `recursh search shared-example` on the other machine.
 
+## Identify devices and files
+
+Run `recursh devices pair` for instructions specific to this installation. On a new machine, `recursh devices pair OWNER_FINGERPRINT` is equivalent to `devices join`. Always verify full fingerprints on both machines before approval.
+
+`recursh devices` shows a table in a terminal. Piped output retains full fingerprints. `recursh sync --status` shows the local backlog and the same table. Complete means every batch in the last signed checkpoint is present here. It cannot confirm remote delivery or whether a newer checkpoint exists.
+
+The local hostname comes from the OS. Peer names come from the last execution by timestamp in the most recently modified published batch available locally. They can be stale after a rename or compaction. A dash means no usable name is available. No plaintext hostname is added to exchange files. Private aliases stay local. Use a fingerprint prefix of at least eight characters when names collide.
+
+```sh
+recursh devices info office-arch
+recursh devices files office-arch
+recursh devices files
+```
+
+These read-only commands accept observed hostnames. The file listing groups signed checkpoints and their current batches by writer and flags missing batches. The first part of each filename is the group owner's fingerprint. Each checkpoint includes the writer ID in its name, while each batch uses its content hash. Leave files in place so older clients and Syncthing can still find them.
+
 ## Control publication and search
 
 New groups publish automatically. The hook tries to flush on the first eligible capture and on activity at least 60 seconds after a successful flush. No timer runs while the shell is idle.

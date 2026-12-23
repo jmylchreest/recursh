@@ -54,7 +54,7 @@ impl Group {
     }
 }
 impl Store {
-    fn names(&self, key: &Key) -> Result<HashMap<String, String>> {
+    pub(super) fn names(&self, key: &Key) -> Result<HashMap<String, String>> {
         let path = self.0.join("aliases");
         if !path.try_exists()? {
             return Ok(HashMap::new());
@@ -118,7 +118,7 @@ impl Store {
     }
 }
 impl Session<'_> {
-    fn devices<'a>(&'a self, g: Option<&'a Group>) -> Vec<&'a Public> {
+    pub(super) fn devices<'a>(&'a self, g: Option<&'a Group>) -> Vec<&'a Public> {
         let mut list = vec![&self.device.public];
         if let Some(g) = g {
             list.extend(
@@ -186,19 +186,22 @@ impl Session<'_> {
         }
         .into())
     }
-    fn describe(
-        &self,
-        g: Option<&Group>,
-        p: &Public,
-        names: &HashMap<String, String>,
-    ) -> Result<String> {
-        let role = match g {
+    pub(super) fn role(g: Option<&Group>, p: &Public) -> &'static str {
+        match g {
             None => "local",
             Some(group) if !group.roster.members.contains(p) => "pending",
             Some(group) if !group.roster.active(p) => "revoked",
             Some(group) if p == &group.roster.members[0] => "owner",
             _ => "member",
-        };
+        }
+    }
+    pub(super) fn describe(
+        &self,
+        g: Option<&Group>,
+        p: &Public,
+        names: &HashMap<String, String>,
+    ) -> Result<String> {
+        let role = Self::role(g, p);
         let location = if p == &self.device.public {
             "Local"
         } else {
@@ -225,7 +228,8 @@ impl Session<'_> {
         Ok(lines.join("\n"))
     }
     pub(super) fn info(&self, g: Option<&Group>, selector: Option<&str>) -> Result<String> {
-        let p = self.resolve(g, selector)?;
+        let p = self.lookup(g, selector)?;
+        let host = self.details(g, p)?.host;
         let line = self.describe(g, p, &self.store.names(self.key)?)?;
         let status = if let Some(group) = g {
             let lock = self.store.local_file("checkpoint-lock", true)?;
@@ -234,7 +238,10 @@ impl Session<'_> {
         } else {
             "local only".into()
         };
-        Ok(format!("{line}\nWriter   {}\nSync     {status}", p.writer))
+        Ok(format!(
+            "{line}\nHostname {host}\nWriter   {}\nSync     {status}",
+            p.writer
+        ))
     }
     pub(super) fn rename(
         &self,

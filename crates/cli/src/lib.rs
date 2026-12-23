@@ -415,7 +415,16 @@ fn dispatch(action: Action, store: &Store, id: &Identity) -> Result<()> {
         _ => {}
     }
     let op = match action {
-        Action::Devices { command } => command.map_or(Operation::Devices, Into::into),
+        Action::Devices { command } => command.map_or_else(
+            || {
+                if io::stdout().is_terminal() {
+                    Operation::Overview
+                } else {
+                    Operation::Devices
+                }
+            },
+            Into::into,
+        ),
         Action::Sync {
             compact: true,
             dry_run,

@@ -19,9 +19,10 @@ pub fn loading<T>(interactive: bool, work: impl FnOnce() -> T) -> T {
     if !interactive {
         return work();
     }
-    let animate = Config::load()
-        .is_ok_and(|c| c.ui.theme == Theme::Rich && c.ui.motion != Motion::Off)
-        && crate::color::rgb();
+    let animate = Config::load().is_ok_and(|c| {
+        c.ui.theme == Theme::Rich
+            && super::session::Session::detect().motion(c.ui.motion) != Motion::Off
+    }) && crate::color::rgb();
     run("Loading history", None, animate, work).0
 }
 
@@ -44,7 +45,9 @@ impl Screen {
         let (value, shown) = run(
             label,
             target,
-            self.glow.is_some() && self.ui.motion != Motion::Off,
+            self.glow
+                .as_ref()
+                .is_some_and(|g| g.effect() != Motion::Off),
             work,
         );
         if shown {

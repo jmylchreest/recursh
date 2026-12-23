@@ -4,6 +4,7 @@ use super::{Error, Event, History, Identity, Key, Result, Store, open, random, s
 mod admin;
 mod checkpoint;
 mod compact;
+mod devices;
 pub use admin::Summary;
 mod maintenance;
 mod snapshot;
@@ -364,6 +365,9 @@ impl Drop for Kit {
 
 pub enum Operation {
     Devices,
+    Overview,
+    Files(Option<String>),
+    Pairing,
     CreateGroup,
     Join(String),
     Approve(String),
@@ -869,6 +873,9 @@ impl Store {
             Operation::Progress
                 | Operation::Visibility(..)
                 | Operation::Devices
+                | Operation::Overview
+                | Operation::Files(_)
+                | Operation::Pairing
                 | Operation::Info(_)
                 | Operation::Rename(..)
                 | Operation::CheckKey(_)
@@ -900,7 +907,10 @@ impl Store {
             Operation::Revoke(pin) => s.revoke(group.ok_or(MISSING)?, &pin),
             Operation::Purge(event, dry) => s.purge(group.as_ref(), &event, dry),
             Operation::CheckKey(path) => s.check_key(&path),
-            Operation::Progress => Ok(self.summary(id, key)?.progress()),
+            Operation::Progress => s.progress(group.as_ref()),
+            Operation::Overview => s.overview(group.as_ref(), true),
+            Operation::Files(selector) => s.files(&group.ok_or(MISSING)?, selector.as_deref()),
+            Operation::Pairing => s.pairing(group.as_ref()),
             Operation::Automatic(auto) => {
                 let mut g = group.ok_or(MISSING)?;
                 if auto && !g.automatic {
@@ -923,7 +933,7 @@ impl Store {
                     Ok(String::new())
                 }
             }
-            Operation::Devices => s.list(group.as_ref()),
+            Operation::Devices => s.overview(group.as_ref(), false),
             Operation::CreateGroup => {
                 if group.is_some() {
                     return Err(Error::Changed);

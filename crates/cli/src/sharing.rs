@@ -12,6 +12,10 @@ pub enum Devices {
     Create,
     /// Request access after verifying the owner's full fingerprint.
     Join { owner: String },
+    /// Show pairing steps or request access using a verified owner fingerprint.
+    Pair { owner: Option<String> },
+    /// List checkpoint and history files by device, optionally filtered by name or ID.
+    Files { device: Option<String> },
     /// Show verified unexpired join requests.
     Pending,
     /// Approve a request after verifying the full fingerprint on the other device.
@@ -36,7 +40,9 @@ impl From<Devices> for Operation {
             Devices::Exclude { device } => Self::Visibility(device, false),
             Devices::Include { device } => Self::Visibility(device, true),
             Devices::Create => Self::CreateGroup,
-            Devices::Join { owner } => Self::Join(owner),
+            Devices::Pair { owner: None } => Self::Pairing,
+            Devices::Files { device } => Self::Files(device),
+            Devices::Join { owner } | Devices::Pair { owner: Some(owner) } => Self::Join(owner),
             Devices::Pending => Self::Pending,
             Devices::Approve { device } => Self::Approve(device),
             Devices::Info { device } => Self::Info(device),
