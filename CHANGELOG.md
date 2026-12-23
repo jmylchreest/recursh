@@ -4,7 +4,7 @@
 
 ### Added
 
-- Show observed hostnames, roles and checkpoint availability in `devices` and `sync --status`. Add `devices files` to map published batches to writers and `devices pair` for guided pairing.
+- Show verified hostname observations, roles and checkpoint availability in `devices` and `sync --status`. Keep previously seen names in encrypted local state and flag missing or rolled-back checkpoints. Add `devices files` to map published batches to writers and `devices pair` for guided pairing.
 
 ### Changed
 

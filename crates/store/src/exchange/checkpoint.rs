@@ -10,8 +10,8 @@ pub(super) struct Inventory {
     owner: String,
     writer: String,
     pub(super) revision: usize,
-    sequence: u64,
-    issued: u64,
+    pub(super) sequence: u64,
+    pub(super) issued: u64,
     pub(super) objects: BTreeSet<String>,
 }
 impl Session<'_> {
@@ -54,7 +54,7 @@ impl Session<'_> {
         }
         Ok(Some(inv))
     }
-    pub(super) fn missing(&self, r: &Roster, inv: &Inventory) -> Result<usize> {
+    fn missing(&self, r: &Roster, inv: &Inventory) -> Result<usize> {
         let mut missing = 0;
         for hash in &inv.objects {
             super::check_pin(hash)?;
@@ -64,26 +64,6 @@ impl Session<'_> {
             }
         }
         Ok(missing)
-    }
-    pub(super) fn report(&self, r: &Roster, p: &Public) -> Result<String> {
-        if !r.active(p) {
-            return Ok("revoked".into());
-        }
-        let Some(inv) = self.inventory(r, p)? else {
-            return Ok("no checkpoint".into());
-        };
-        let missing = self.missing(r, &inv)?;
-        let audience = if inv.revision < r.revision() {
-            "  older membership"
-        } else {
-            ""
-        };
-        Ok(format!(
-            "checkpoint {}  issued {}  {} batches  {missing} missing{audience}",
-            inv.sequence,
-            inv.issued,
-            inv.objects.len()
-        ))
     }
     pub(super) fn verified_sources(
         &self,

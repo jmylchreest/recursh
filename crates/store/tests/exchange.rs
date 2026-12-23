@@ -37,11 +37,14 @@ impl Host {
             .to_owned()
     }
     fn record(&self, command: &str) {
+        self.record_at(command, "laptop", 10);
+    }
+    fn record_at(&self, command: &str, host: &str, start_us: i64) {
         let e = Event {
             writer: self.id.writer().into(),
             id: identifier().unwrap(),
             command: command.into(),
-            host: "laptop".into(),
+            host: host.into(),
             session: "session".into(),
             shell: "zsh".into(),
             version: "5.9".into(),
@@ -49,7 +52,7 @@ impl Host {
             physical: None,
             user: None,
             logical: "/private".into(),
-            start_us: 10,
+            start_us,
             duration_us: Some(123),
             exit: 0,
         };
@@ -319,7 +322,21 @@ fn checkpoint_detects_missing_and_rollback() {
     a.record("second");
     a.run(Operation::Sync).unwrap();
     assert_eq!(b.count(true), 2);
+    let check_status = |expected: &str| {
+        let table = b.run(Operation::Progress).unwrap();
+        let row = table.lines().find(|s| s.starts_with("Peer")).unwrap();
+        assert!(row.ends_with(expected));
+        assert_eq!(
+            row.split_whitespace().skip(4).take(2).collect::<Vec<_>>(),
+            ["-", "-"]
+        );
+        let piped = b.run(Operation::Devices).unwrap();
+        assert!(piped.contains(&format!("batches=-  missing=-  {expected}")));
+    };
+    fs::remove_file(&checkpoint).unwrap();
+    check_status("checkpoint missing");
     fs::write(checkpoint, first).unwrap();
+    check_status("checkpoint rollback or conflict");
     assert!(
         b.store
             .include_shared(&b.id, &b.key, &b.dir, &mut History::default())
@@ -713,8 +730,53 @@ fn device_overview_and_checkpoint_files() {
     fs::remove_file(a.dir.join(filename)).unwrap();
     assert!(a.run(Operation::Overview).unwrap().contains("incomplete"));
     assert!(
-        a.run(Operation::Files(Some(b.pin())))
+        a.run(Operation::Files(Some("laptop".into())))
             .unwrap()
             .contains(".batch  missing")
+    );
+}
+
+#[test]
+fn retained_names_follow_execution_time_and_reject_collisions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = Host::new(tmp.path(), "a");
+    let b = Host::new(tmp.path(), "b");
+    let c = Host::new(tmp.path(), "c");
+    a.run(Operation::CreateGroup).unwrap();
+    for peer in [&b, &c] {
+        peer.run(Operation::Join(a.pin())).unwrap();
+        a.run(Operation::Approve(peer.pin())).unwrap();
+        peer.run(Operation::Sync).unwrap();
+    }
+    b.run(Operation::Sync).unwrap(); // Accept the expanded roster before recording.
+    for (name, time) in [
+        ("old-example", 10),
+        ("new-example", 30),
+        ("late-example", 20),
+    ] {
+        b.record_at(name, name, time);
+        b.run(Operation::Sync).unwrap();
+        let info = a.run(Operation::Info(Some("old-example".into()))).unwrap();
+        assert!(info.contains(if time == 10 {
+            "Hostname old-example"
+        } else {
+            "Hostname new-example"
+        }));
+    }
+    let cache = tmp
+        .path()
+        .join("a")
+        .join(format!("observed-hosts-v1-{}", b.id.writer()));
+    let sealed = fs::read(&cache).unwrap();
+    assert!(!String::from_utf8_lossy(&sealed).contains("new-example"));
+    a.run(Operation::Overview).unwrap();
+    assert_eq!(fs::read(&cache).unwrap(), sealed);
+    c.record_at("other", "old-example", 50);
+    c.run(Operation::Sync).unwrap();
+    assert!(a.run(Operation::Info(Some("old-example".into()))).is_err());
+    assert!(
+        a.run(Operation::Info(Some(b.pin())))
+            .unwrap()
+            .contains("new-example")
     );
 }

@@ -26,11 +26,13 @@ Run `recursh devices pair` for instructions specific to this installation. On a 
 
 `recursh devices` shows a table in a terminal. Piped output retains full fingerprints. `recursh sync --status` shows the local backlog and the same table. Complete means every batch in the last signed checkpoint is present here. It cannot confirm remote delivery or whether a newer checkpoint exists.
 
-The local hostname comes from the OS. Peer names come from the last execution by timestamp in the most recently modified published batch available locally. They can be stale after a rename or compaction. A dash means no usable name is available. No plaintext hostname is added to exchange files. Private aliases stay local. Use a fingerprint prefix of at least eight characters when names collide.
+The local hostname comes from the OS. Recursh keeps peer names and execution times in encrypted private state, keyed by writer. Each inspection checks up to four unexamined batches per peer, starting with recently modified files. The newest observed execution determines the displayed name. A large initial sync can take several inspections to catch up. Previously observed names still work for inspection after a rename or missing batch. No plaintext hostname is added to exchange files.
+
+A dash indicates an unknown name or count. If a previously seen checkpoint disappears or rolls back, the status column identifies the problem. Private aliases stay local. Use a fingerprint prefix of at least eight characters when names collide.
 
 ```sh
-recursh devices info office-arch
-recursh devices files office-arch
+recursh devices info workstation-example
+recursh devices files workstation-example
 recursh devices files
 ```
 

@@ -32,20 +32,16 @@ impl Summary {
         if self.members == 0 || matches!(self.membership, "pending" | "revoked") {
             return self.membership.into();
         }
-        let mode = if self.automatic {
-            "automatic"
-        } else {
-            "manual"
-        };
-        let last = self.last_sync.map_or_else(
-            || "never".into(),
-            |t| format!("{}s ago", now().unwrap_or(t).saturating_sub(t)),
-        );
-        format!(
-            "{mode}  {} bytes pending  last sync {last}",
-            self.pending_bytes
-        )
+        progress(self.automatic, self.last_sync, self.pending_bytes)
     }
+}
+pub(super) fn progress(automatic: bool, last_sync: Option<u64>, pending_bytes: u64) -> String {
+    let mode = if automatic { "automatic" } else { "manual" };
+    let last = last_sync.map_or_else(
+        || "never".into(),
+        |t| format!("{}s ago", now().unwrap_or(t).saturating_sub(t)),
+    );
+    format!("{mode}  {pending_bytes} bytes pending  last sync {last}")
 }
 impl Group {
     pub(super) fn due(&self) -> Result<bool> {
@@ -200,6 +196,7 @@ impl Session<'_> {
         g: Option<&Group>,
         p: &Public,
         names: &HashMap<String, String>,
+        excluded: &HashSet<String>,
     ) -> Result<String> {
         let role = Self::role(g, p);
         let location = if p == &self.device.public {
@@ -208,7 +205,7 @@ impl Session<'_> {
             "Peer"
         };
         let name = names.get(&p.writer).map_or("-", String::as_str);
-        let suffix = if self.excluded()?.contains(&p.writer) {
+        let suffix = if excluded.contains(&p.writer) {
             "  excluded"
         } else {
             ""
@@ -220,28 +217,13 @@ impl Session<'_> {
     }
     pub(super) fn list(&self, g: Option<&Group>) -> Result<String> {
         let names = self.store.names(self.key)?;
+        let excluded = self.excluded()?;
         let lines = self
             .devices(g)
             .into_iter()
-            .map(|p| self.describe(g, p, &names))
+            .map(|p| self.describe(g, p, &names, &excluded))
             .collect::<Result<Vec<_>>>()?;
         Ok(lines.join("\n"))
-    }
-    pub(super) fn info(&self, g: Option<&Group>, selector: Option<&str>) -> Result<String> {
-        let p = self.lookup(g, selector)?;
-        let host = self.details(g, p)?.host;
-        let line = self.describe(g, p, &self.store.names(self.key)?)?;
-        let status = if let Some(group) = g {
-            let lock = self.store.local_file("checkpoint-lock", true)?;
-            lock.try_lock().map_err(|_| Error::Busy)?;
-            self.report(&group.roster, p)?
-        } else {
-            "local only".into()
-        };
-        Ok(format!(
-            "{line}\nHostname {host}\nWriter   {}\nSync     {status}",
-            p.writer
-        ))
     }
     pub(super) fn rename(
         &self,
