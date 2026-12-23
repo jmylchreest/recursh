@@ -1,21 +1,21 @@
 //! Signed inventories pin the last observed publication independently of receipt time.
 use super::{
-    BAD, Batch, Deserialize, Error, File, HashSet, Public, Result, Roster, Serialize, Session,
-    Signed, Write, decode, digest, encode, fs, now, read,
+    BAD, Batch, Checkpoint, Deserialize, Error, File, HashSet, Public, Result, Roster, Serialize,
+    Session, Signed, Write, decode, digest, encode, fs, now, read,
 };
 use std::collections::{BTreeSet, HashMap};
 
 #[derive(Serialize, Deserialize)]
-struct Inventory {
+pub(super) struct Inventory {
     owner: String,
     writer: String,
-    revision: usize,
-    sequence: u64,
-    issued: u64,
-    objects: BTreeSet<String>,
+    pub(super) revision: usize,
+    pub(super) sequence: u64,
+    pub(super) issued: u64,
+    pub(super) objects: BTreeSet<String>,
 }
 impl Session<'_> {
-    fn inventory(&self, r: &Roster, p: &Public) -> Result<Option<Inventory>> {
+    pub(super) fn inventory(&self, r: &Roster, p: &Public) -> Result<Option<Inventory>> {
         let name = format!("{}-{}.checkpoint", r.owner, p.writer);
         let path = self.dir.join(&name);
         let pin = self.store.0.join(&name);
@@ -26,7 +26,7 @@ impl Session<'_> {
         };
         if !path.try_exists()? {
             if previous.is_some() {
-                return Err(Error::Exchange("previously seen checkpoint missing"));
+                return Err(Error::Checkpoint(Checkpoint::Missing));
             }
             return Ok(None);
         }
@@ -46,7 +46,7 @@ impl Session<'_> {
                 let old: Signed<Inventory> = decode(&bytes)?;
                 old.verify(p)?;
                 if old.body.sequence >= inv.sequence {
-                    return Err(Error::Exchange("checkpoint rollback or conflict"));
+                    return Err(Error::Checkpoint(Checkpoint::Rollback));
                 }
             }
             self.store.validate(self.id)?;
@@ -64,26 +64,6 @@ impl Session<'_> {
             }
         }
         Ok(missing)
-    }
-    pub(super) fn report(&self, r: &Roster, p: &Public) -> Result<String> {
-        if !r.active(p) {
-            return Ok("revoked".into());
-        }
-        let Some(inv) = self.inventory(r, p)? else {
-            return Ok("no checkpoint".into());
-        };
-        let missing = self.missing(r, &inv)?;
-        let audience = if inv.revision < r.revision() {
-            "  older membership"
-        } else {
-            ""
-        };
-        Ok(format!(
-            "checkpoint {}  issued {}  {} batches  {missing} missing{audience}",
-            inv.sequence,
-            inv.issued,
-            inv.objects.len()
-        ))
     }
     pub(super) fn verified_sources(
         &self,

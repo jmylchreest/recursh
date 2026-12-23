@@ -2,7 +2,6 @@ use super::{Glow, Rgb, blend};
 use base64ct::{Base64, Encoding};
 use crossterm::{cursor::MoveTo, queue};
 use std::{
-    env,
     io::{self, Write},
     time::Duration,
 };
@@ -12,13 +11,6 @@ use std::{
 // Replacing the same id removes the old placement, even after a resize.
 pub(super) const IMAGE: u32 = 0x5245_4355;
 const EDGE: u32 = IMAGE + 1;
-pub(super) fn supported() -> bool {
-    ["TMUX", "STY", "ZELLIJ"]
-        .iter()
-        .all(|key| env::var_os(key).is_none())
-        && env::var("TERM")
-            .is_ok_and(|term| matches!(term.as_str(), "xterm-kitty" | "xterm-ghostty" | "wezterm"))
-}
 pub(super) fn clear(out: &mut impl Write, image: u32) -> io::Result<()> {
     clear_edge(out)?;
     write!(out, "\x1b_Ga=d,d=I,i={image},q=2\x1b\\")
@@ -28,7 +20,7 @@ pub(super) fn clear_edge(out: &mut impl Write) -> io::Result<()> {
     write!(out, "\x1b_Ga=d,d=I,i={EDGE},q=2\x1b\\")
 }
 
-fn transmit(
+pub fn transmit(
     out: &mut Vec<u8>,
     id: u32,
     rgb: &[u8],

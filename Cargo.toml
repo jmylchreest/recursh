@@ -11,6 +11,7 @@ publish = false
 repository = "https://github.com/jmylchreest/recursh"
 
 [workspace.dependencies]
+gethostname = "=1.1.0"
 recursh-core = { version = "0.0.4", path = "crates/core" }
 recursh-store = { version = "0.0.4", path = "crates/store" }
 serde = { version = "=1.0.230", features = ["derive"] }

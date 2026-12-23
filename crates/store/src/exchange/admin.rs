@@ -32,20 +32,16 @@ impl Summary {
         if self.members == 0 || matches!(self.membership, "pending" | "revoked") {
             return self.membership.into();
         }
-        let mode = if self.automatic {
-            "automatic"
-        } else {
-            "manual"
-        };
-        let last = self.last_sync.map_or_else(
-            || "never".into(),
-            |t| format!("{}s ago", now().unwrap_or(t).saturating_sub(t)),
-        );
-        format!(
-            "{mode}  {} bytes pending  last sync {last}",
-            self.pending_bytes
-        )
+        progress(self.automatic, self.last_sync, self.pending_bytes)
     }
+}
+pub(super) fn progress(automatic: bool, last_sync: Option<u64>, pending_bytes: u64) -> String {
+    let mode = if automatic { "automatic" } else { "manual" };
+    let last = last_sync.map_or_else(
+        || "never".into(),
+        |t| format!("{}s ago", now().unwrap_or(t).saturating_sub(t)),
+    );
+    format!("{mode}  {pending_bytes} bytes pending  last sync {last}")
 }
 impl Group {
     pub(super) fn due(&self) -> Result<bool> {
@@ -54,7 +50,7 @@ impl Group {
     }
 }
 impl Store {
-    fn names(&self, key: &Key) -> Result<HashMap<String, String>> {
+    pub(super) fn names(&self, key: &Key) -> Result<HashMap<String, String>> {
         let path = self.0.join("aliases");
         if !path.try_exists()? {
             return Ok(HashMap::new());
@@ -118,7 +114,7 @@ impl Store {
     }
 }
 impl Session<'_> {
-    fn devices<'a>(&'a self, g: Option<&'a Group>) -> Vec<&'a Public> {
+    pub(super) fn devices<'a>(&'a self, g: Option<&'a Group>) -> Vec<&'a Public> {
         let mut list = vec![&self.device.public];
         if let Some(g) = g {
             list.extend(
@@ -186,26 +182,30 @@ impl Session<'_> {
         }
         .into())
     }
-    fn describe(
-        &self,
-        g: Option<&Group>,
-        p: &Public,
-        names: &HashMap<String, String>,
-    ) -> Result<String> {
-        let role = match g {
+    pub(super) fn role(g: Option<&Group>, p: &Public) -> &'static str {
+        match g {
             None => "local",
             Some(group) if !group.roster.members.contains(p) => "pending",
             Some(group) if !group.roster.active(p) => "revoked",
             Some(group) if p == &group.roster.members[0] => "owner",
             _ => "member",
-        };
+        }
+    }
+    pub(super) fn describe(
+        &self,
+        g: Option<&Group>,
+        p: &Public,
+        names: &HashMap<String, String>,
+        excluded: &HashSet<String>,
+    ) -> Result<String> {
+        let role = Self::role(g, p);
         let location = if p == &self.device.public {
             "Local"
         } else {
             "Peer"
         };
         let name = names.get(&p.writer).map_or("-", String::as_str);
-        let suffix = if self.excluded()?.contains(&p.writer) {
+        let suffix = if excluded.contains(&p.writer) {
             "  excluded"
         } else {
             ""
@@ -214,27 +214,6 @@ impl Session<'_> {
             "{location} {}  {role:<8}  {name}{suffix}",
             p.fingerprint()?
         ))
-    }
-    pub(super) fn list(&self, g: Option<&Group>) -> Result<String> {
-        let names = self.store.names(self.key)?;
-        let lines = self
-            .devices(g)
-            .into_iter()
-            .map(|p| self.describe(g, p, &names))
-            .collect::<Result<Vec<_>>>()?;
-        Ok(lines.join("\n"))
-    }
-    pub(super) fn info(&self, g: Option<&Group>, selector: Option<&str>) -> Result<String> {
-        let p = self.resolve(g, selector)?;
-        let line = self.describe(g, p, &self.store.names(self.key)?)?;
-        let status = if let Some(group) = g {
-            let lock = self.store.local_file("checkpoint-lock", true)?;
-            lock.try_lock().map_err(|_| Error::Busy)?;
-            self.report(&group.roster, p)?
-        } else {
-            "local only".into()
-        };
-        Ok(format!("{line}\nWriter   {}\nSync     {status}", p.writer))
     }
     pub(super) fn rename(
         &self,

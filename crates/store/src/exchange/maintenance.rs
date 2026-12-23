@@ -22,6 +22,7 @@ impl Session<'_> {
         if !roster.active(target) {
             return Err(Error::Exchange("already revoked"));
         }
+        let forgotten = target.clone();
         roster
             .removed
             .push((roster.members.len(), target.writer.clone()));
@@ -34,6 +35,8 @@ impl Session<'_> {
         }
         next.roster = roster;
         self.commit(&next)?;
+        // A revoked writer must not keep a derived name in private state.
+        self.forget_observations(&forgotten);
         Ok("Revoked. Other writers must sync to replace their batches. Offline copies may survive.".into())
     }
     pub(super) fn recovery_deletions(

@@ -84,9 +84,18 @@ fn sky(scene: &Landscape, x: f32, y: f32, t: f32, aspect: f32) -> Rgb {
 }
 
 pub fn paint(scene: &Landscape, width: usize, height: usize, t: f32) -> Vec<Rgb> {
+    let mut pixels = Vec::new();
+    paint_into(scene, width, height, t, &mut pixels);
+    pixels
+}
+
+/// Repaint into a caller-owned buffer so an animation loop does not allocate a
+/// full frame every tick.
+pub fn paint_into(scene: &Landscape, width: usize, height: usize, t: f32, pixels: &mut Vec<Rgb>) {
     let h = height * 2;
     let aspect = width as f32 / h as f32;
-    let mut pixels = vec![[0; 3]; width * h];
+    pixels.clear();
+    pixels.resize(width * h, [0; 3]);
     for col in 0..width {
         let x = col as f32 / width as f32;
         let far = 0.56 + 0.20 * ridge(x, 25);
@@ -129,7 +138,6 @@ pub fn paint(scene: &Landscape, width: usize, height: usize, t: f32) -> Vec<Rgb>
             pixels[row * width + col] = mix(c, [5, 11, 26], shade * 0.94);
         }
     }
-    pixels
 }
 
 #[cfg(test)]

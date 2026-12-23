@@ -160,7 +160,12 @@ fn change(ui: &mut Ui, index: usize, back: bool, palettes: &[Palette]) {
     }
 }
 
-fn rows(ui: &Ui) -> Vec<Row> {
+fn rows(ui: &Ui, glow: Option<&Glow>) -> Vec<Row> {
+    let motion = match (ui.motion, glow) {
+        (Motion::Auto, Some(g)) => format!("auto ({} · {})", name(g.effect()), g.session_label()),
+        (Motion::Auto, None) => "auto (off)".into(),
+        (choice, _) => name(choice),
+    };
     let state = |on| {
         if on {
             "on".to_owned()
@@ -172,12 +177,12 @@ fn rows(ui: &Ui) -> Vec<Row> {
         Row::Section("Appearance"),
         Row::Option("Renderer".into(), name(ui.theme)),
         Row::Option("Theme".into(), ui.palette.name().into()),
-        Row::Option("Motion".into(), name(ui.motion)),
+        Row::Option("Motion".into(), motion),
         Row::Text(String::new()),
         Row::Section("Layout"),
         Row::Option("Age format".into(), name(ui.age)),
         Row::Option("Input panel".into(), state(ui.panel != Some(false))),
-        Row::Option("Wrap command".into(), state(ui.wrap != Some(false))),
+        Row::Option("Wrap commands".into(), state(ui.wrap != Some(false))),
         Row::Option("Initial layout".into(), name(ui.style)),
         Row::Text(String::new()),
         Row::Section("Result columns"),
@@ -195,6 +200,26 @@ fn rows(ui: &Ui) -> Vec<Row> {
     ]);
     list
 }
+fn next_group(rows: &[Row], focus: usize, back: bool) -> usize {
+    let mut starts = Vec::new();
+    let mut option = 0;
+    for (i, row) in rows.iter().enumerate() {
+        match row {
+            Row::Section(_) => starts.push((i, option)),
+            Row::Option(..) => option += 1,
+            _ => {}
+        }
+    }
+    if starts.is_empty() {
+        return 0;
+    }
+    let current = starts
+        .partition_point(|(i, _)| *i < focus)
+        .saturating_sub(1);
+    let step = if back { starts.len() - 1 } else { 1 };
+    starts[(current + step) % starts.len()].1
+}
+
 impl Screen {
     pub(super) fn preview_appearance(
         &mut self,
@@ -216,6 +241,25 @@ impl Screen {
         self.glow = next;
         self.styled = styled(&self.ui);
         Ok(())
+    }
+
+    fn settings_rows(&self, height: u16, index: usize) -> (Vec<Row>, usize) {
+        let mut options = rows(&self.ui, self.glow.as_ref());
+        let overhead = if self.expanded {
+            self.dialog_reserve(height) + 4
+        } else {
+            3
+        };
+        if usize::from(height.saturating_sub(overhead)) < options.len() {
+            options.retain(|r| !matches!(r, Row::Text(_)));
+        }
+        let focus = options
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| matches!(r, Row::Option(..)))
+            .nth(index)
+            .map_or(0, |(i, _)| i);
+        (options, focus)
     }
 
     fn wait_settings(
@@ -280,7 +324,7 @@ impl Screen {
         let mut apply = false;
         let mut redraw = true;
         let mut index: usize = 0;
-        let mut hint = String::from("Space change   Enter save");
+        let mut hint = String::from("Space change   Enter save   Tab section");
         loop {
             let frame = if redraw && !compact {
                 self.lines.clear();
@@ -289,18 +333,9 @@ impl Screen {
             } else {
                 Vec::new()
             };
-            let mut options = rows(&self.ui);
-            if compact && usize::from(crossterm::terminal::size()?.1) < options.len() + 3 {
-                options.retain(|r| !matches!(r, Row::Text(_)));
-            }
-            let focus = options
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| matches!(r, Row::Option(..)))
-                .nth(index)
-                .map_or(0, |(i, _)| i);
+            let size = crossterm::terminal::size()?;
+            let (options, focus) = self.settings_rows(size.1, index);
             if compact {
-                let size = crossterm::terminal::size()?;
                 let (prompt, _) = self.input(
                     hits.get(selected),
                     &self.scope_prompt(view),
@@ -325,6 +360,13 @@ impl Screen {
             match k.code {
                 KeyCode::Esc | KeyCode::F(2) => break,
                 KeyCode::Char('c' | 'g') if k.modifiers.contains(KeyModifiers::CONTROL) => break,
+                KeyCode::Tab | KeyCode::BackTab => {
+                    index = next_group(
+                        &options,
+                        focus,
+                        k.code == KeyCode::BackTab || k.modifiers.contains(KeyModifiers::SHIFT),
+                    );
+                }
                 KeyCode::Up => index = index.saturating_sub(1),
                 KeyCode::Down => index = (index + 1).min(7 + FIELDS.len()),
                 KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') => {
@@ -367,6 +409,16 @@ impl Screen {
 mod tests {
     use super::*;
     use crate::config::Config;
+    #[test]
+    fn section_navigation_wraps_and_skips_spacers() {
+        let mut options = rows(&Ui::default(), None);
+        for _ in 0..2 {
+            assert_eq!(next_group(&options, 2, false), 3);
+            assert_eq!(next_group(&options, 1, true), 13);
+            assert_eq!(next_group(&options, options.len() - 1, false), 0);
+            options.retain(|r| !matches!(r, Row::Text(_)));
+        }
+    }
     #[test]
     fn legacy_motion_uses_fine() {
         let config = Config::parse("[ui]\nmotion='rich'");

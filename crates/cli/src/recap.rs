@@ -10,6 +10,7 @@ mod stats;
 use stats::Stats;
 use time::OffsetDateTime;
 
+use crate::config::{Motion, Theme};
 use anyhow::Result;
 use crossterm::{
     cursor::{Hide, MoveTo, Show},
@@ -47,9 +48,21 @@ pub struct Options {
     #[arg(long,conflicts_with_all=["export","html"])]
     plain: bool,
 }
-struct Screen;
+const IMAGE: u32 = 0x5245_4341;
+struct Screen {
+    fine: bool,
+}
+impl Screen {
+    fn clear(&self, out: &mut impl Write) -> io::Result<()> {
+        if self.fine {
+            write!(out, "\x1b_Ga=d,d=I,i={IMAGE},q=2\x1b\\")?;
+        }
+        Ok(())
+    }
+}
 impl Drop for Screen {
     fn drop(&mut self) {
+        let _ = self.clear(&mut io::stdout());
         let _ = execute!(
             io::stdout(),
             crossterm::style::ResetColor,
@@ -66,13 +79,21 @@ struct Recap {
     cards: [[String; 3]; 4],
 }
 
-fn draw(recap: &Recap, tick: u16, previous: &mut Vec<Rgb>, paused: bool) -> Result<()> {
+fn draw(
+    screen: &Screen,
+    recap: &Recap,
+    tick: u16,
+    previous: &mut Vec<Rgb>,
+    current: &mut Vec<Rgb>,
+    paused: bool,
+) -> Result<()> {
     let (cols, rows) = terminal::size()?;
     let w = cols.min(160);
     let h = rows.min(54);
     let mut out = Vec::new();
     if w < 45 || h < 15 {
         previous.clear();
+        screen.clear(&mut io::stdout())?;
         execute!(
             io::stdout(),
             terminal::Clear(terminal::ClearType::All),
@@ -81,19 +102,48 @@ fn draw(recap: &Recap, tick: u16, previous: &mut Vec<Rgb>, paused: bool) -> Resu
         )?;
         return Ok(());
     }
-    let pixels = scene::paint(
+    let scale = if screen.fine { 4 } else { 1 };
+    scene::paint_into(
         &recap.landscape,
-        usize::from(w),
-        usize::from(h),
+        usize::from(w * scale),
+        usize::from(h * scale),
         f32::from(tick) / 15.,
+        current,
     );
     let x = (cols - w) / 2;
     let y = (rows - h) / 2;
     let col = if w < 70 { 2 } else { 5 };
-    if previous.len() != pixels.len() || tick.is_multiple_of(60) {
+    if previous.len() != current.len() || tick.is_multiple_of(60) {
         previous.clear();
         queue!(out, terminal::Clear(terminal::ClearType::All))?;
     }
+    if screen.fine {
+        queue!(out, MoveTo(x, y))?;
+        crate::picker::glow::pixels::transmit(
+            &mut out,
+            IMAGE,
+            current.as_flattened(),
+            (w * scale, h * scale * 2),
+            (w, h),
+        )?;
+    } else {
+        blocks(&mut out, previous, current, (x, y), (w, h))?;
+    }
+    std::mem::swap(previous, current);
+    captions(&mut out, recap, tick, paused, (x, y), (w, h), col)?;
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(&out)?;
+    stdout.flush()?;
+    Ok(())
+}
+
+fn blocks(
+    out: &mut Vec<u8>,
+    previous: &[Rgb],
+    pixels: &[Rgb],
+    (x, y): (u16, u16),
+    (w, h): (u16, u16),
+) -> io::Result<()> {
     for j in 0..h {
         let mut next = None;
         for i in 0..w {
@@ -111,7 +161,17 @@ fn draw(recap: &Recap, tick: u16, previous: &mut Vec<Rgb>, paused: bool) -> Resu
             next = Some(i + 1);
         }
     }
-    *previous = pixels;
+    Ok(())
+}
+fn captions(
+    out: &mut Vec<u8>,
+    recap: &Recap,
+    tick: u16,
+    paused: bool,
+    (x, y): (u16, u16),
+    (w, h): (u16, u16),
+    col: u16,
+) -> Result<()> {
     queue!(out, MoveTo(x + col, y + 1))?;
     write!(
         out,
@@ -138,21 +198,28 @@ fn draw(recap: &Recap, tick: u16, previous: &mut Vec<Rgb>, paused: bool) -> Resu
         "\x1b[0;48;2;5;11;26;38;2;175;199;220mSpace {}   Arrows skip   Q quit  \x1b[0m",
         if paused { "play " } else { "pause" }
     )?;
-    let mut stdout = io::stdout().lock();
-    stdout.write_all(&out)?;
-    stdout.flush()?;
     Ok(())
+}
+// Recap resolves graphics the way the picker does: an explicit motion choice
+// wins over Auto, and only the Rich renderer draws pixel graphics.
+fn fine() -> bool {
+    let config = crate::config::Config::load().ok();
+    let requested = config.as_ref().map_or(Motion::Auto, |c| c.ui.motion);
+    let rich = config.as_ref().is_none_or(|c| c.ui.theme == Theme::Rich);
+    rich && matches!(requested, Motion::Auto | Motion::Fine)
+        && crate::picker::session::Session::detect().pixels(requested)
 }
 fn play(recap: &Recap) -> Result<()> {
     terminal::enable_raw_mode()?;
-    let _guard = Screen;
+    let screen = Screen { fine: fine() };
     execute!(io::stdout(), EnterAlternateScreen, Hide)?;
     let mut previous = vec![];
+    let mut current = vec![];
     let mut tick = 0u16;
     let mut paused = false;
     loop {
         let start = Instant::now();
-        draw(recap, tick, &mut previous, paused)?;
+        draw(&screen, recap, tick, &mut previous, &mut current, paused)?;
         let delay = if paused {
             Duration::from_hours(1)
         } else {

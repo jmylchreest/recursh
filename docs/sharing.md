@@ -20,6 +20,26 @@ Recursh writes files for your transport to deliver. Wait for those files to arri
 
 Run `echo shared-example` on the first machine, then `recursh sync`. Once the files arrive, try `recursh search shared-example` on the other machine.
 
+## Identify devices and files
+
+Run `recursh devices pair` for instructions specific to this installation. On a new machine, `recursh devices pair OWNER_FINGERPRINT` is equivalent to `devices join`. Always verify full fingerprints on both machines before approval.
+
+`recursh devices` shows a table in a terminal. Piped output retains full fingerprints. `recursh sync --status` shows the local backlog and the same table. `recursh devices create` and `recursh devices approve` print the same piped line. Complete means every batch in the last signed checkpoint is present here. It cannot confirm remote delivery or whether a newer checkpoint exists, and presence is not authentication: only the batches an inspection examined are checked against their hashes.
+
+The local hostname comes from the OS. Recursh keeps peer names and execution times in encrypted private state, keyed by writer. Each inspection examines up to four batches per device, newest first, skipping any that exceed the remaining read allowance of 32 MiB per device and 64 MiB across the peers in one command. This device's own probes only verify, so they draw on a separate allowance and never delay a peer's names. The newest observed execution determines the displayed name. Both limits can defer examination to a later run, so a large initial sync, a large group or a hostname selector can need more than one inspection to catch up. No plaintext hostname is added to exchange files.
+
+Only batches the pinned checkpoint still lists contribute a name, so purging or retiring an object also drops the hostname it carried. A name is therefore shown only while that device's signed checkpoint can be read; a rename keeps working because the batch that carried the old name is still listed. Revoking a writer deletes its cached names, both on the owner and on the revoked device once it learns of the removal. A batch whose contents no longer match its hash is reported as `unauthenticated` rather than complete, for this device as well as its peers, and stops consuming examination slots until the file changes again. Hostnames outside letters, digits, dot, dash and underscore are shown as a dash and cannot be used as a selector. An inspection pins the checkpoint it read and may rewrite that private name cache; it never writes to the shared data directory.
+
+A dash indicates an unknown name or count. If a previously seen checkpoint disappears or rolls back, the status column identifies the problem and no hostname is shown, because nothing can vouch for it. `busy, retry` means an import holds the checkpoint lock; the listing stays read-only and never waits for it. Private aliases stay local. Use a fingerprint prefix of at least eight characters when names collide.
+
+```sh
+recursh devices info workstation-example
+recursh devices files workstation-example
+recursh devices files
+```
+
+These read-only commands accept observed hostnames. The file listing groups signed checkpoints and their current batches by writer and flags missing or unauthenticated batches. A peer with a damaged checkpoint reports its status instead of aborting the listing. The first part of each filename is the group owner's fingerprint. Each checkpoint includes the writer ID in its name, while each batch uses its content hash. Leave files in place so older clients and Syncthing can still find them.
+
 ## Control publication and search
 
 New groups publish automatically. The hook tries to flush on the first eligible capture and on activity at least 60 seconds after a successful flush. No timer runs while the shell is idle.
@@ -27,9 +47,13 @@ New groups publish automatically. The hook tries to flush on the first eligible 
 | Command | Effect |
 | --- | --- |
 | `recursh sync` | Process membership changes and flush pending commands now. |
-| `recursh sync --status` | Show the local backlog and mode. This cannot confirm delivery. |
-| `recursh sync --manual` | Wait for explicit sync before publishing. |
-| `recursh sync --auto` | Start automatic publication at the current journal end. Older unsent commands stay private. |
+| `recursh sync --status` | Show the local backlog, mode and the device table. This cannot confirm delivery. |
+| `recursh sync --manual` | Wait for explicit sync before publishing, then report the backlog and device table. |
+| `recursh sync --auto` | Start automatic publication at the current journal end, then report the backlog and device table. Older unsent commands stay private. |
+| `recursh devices pair` | Show the pairing steps for this installation. |
+| `recursh devices pair OWNER` | Request access, exactly as `devices join`. |
+| `recursh devices info NAME` | Show identity, observed hostname and checkpoint detail. |
+| `recursh devices files [NAME]` | List checkpoint and batch files by writer. |
 | `recursh devices rename laptop` | Give this installation a local label. |
 | `recursh devices rename DEVICE NAME` | Label a peer without changing recorded hostnames. |
 | `recursh devices exclude NAME` | Hide a peer from local searches. The peer still receives publications. |

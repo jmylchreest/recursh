@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+### Added
+
+- Show verified hostname observations, roles and checkpoint availability in `devices` and `sync --status`. Keep previously seen names in encrypted local state and flag missing, rolled-back or unauthenticated checkpoints. Add `devices files` to map published batches to writers and `devices pair` for guided pairing.
+
+### Changed
+
+- Use Fine graphics for interactive Recap on supported local terminals when Motion is Auto or Fine and the renderer is Rich. Any other motion or renderer setting falls back to half-block animation.
+- Keep Auto motion still over SSH. F2 shows how Auto resolves in the current Rich picker and supports Tab and Shift-Tab between settings groups.
+- Print the same device line from `devices`, `devices create` and `devices approve`.
+- Report the backlog and device table from `sync --auto` and `sync --manual`, as `sync --status` already does.
+- Bound a device inspection to four batches and 32 MiB per device, 64 MiB across the peers in one command, and report `busy, retry` instead of waiting for an in-flight import. This device's own verification probes use a separate allowance so they never delay a peer's names.
+- Show an observed hostname only while that device's signed checkpoint can be read.
+
+### Fixed
+
+- Drop observed hostnames when the batches that carried them are purged or retired, and delete a revoked writer's cached names on the owner and on the revoked device.
+- Report a batch whose contents no longer match its hash as `unauthenticated` instead of complete, for this device as well as its peers, and stop it from consuming examination slots until the file changes.
+- Keep a valid inventory visible when the private hostname cache cannot be written.
+- Report checkpoint status from `devices info` and `devices files` instead of aborting the whole listing.
+- Clip long peer hostnames to the table column so the status stays on screen.
+
 ## [0.0.4] - 2026-12-22
 
 ### Added

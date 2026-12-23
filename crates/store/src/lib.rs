@@ -21,10 +21,29 @@ use zeroize::Zeroizing;
 pub type Key = Zeroizing<[u8; 32]>;
 type Result<T> = std::result::Result<T, Error>;
 const MAX_FRAME: usize = 1024 * 1024;
+/// Why a signed checkpoint could not be accepted. Callers that only display
+/// freshness need the reason, not the message, so it stays a typed variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Checkpoint {
+    /// A checkpoint this installation already pinned has disappeared.
+    Missing,
+    /// A checkpoint arrived at or below the sequence already pinned.
+    Rollback,
+}
+impl std::fmt::Display for Checkpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Missing => "previously seen checkpoint missing",
+            Self::Rollback => "checkpoint rollback or conflict",
+        })
+    }
+}
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("{0}")]
     Exchange(&'static str),
+    #[error("{0}")]
+    Checkpoint(Checkpoint),
     #[error("local storage unavailable: {0}")]
     Io(#[from] io::Error),
     #[error("invalid passphrase, key or damaged journal")]
