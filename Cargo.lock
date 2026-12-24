@@ -1671,7 +1671,6 @@ dependencies = [
  "hex",
  "libc",
  "recursh-core",
- "rustix",
  "serde",
  "serde_json",
  "sha2",

@@ -41,9 +41,7 @@ impl Session<'_> {
             let worker = std::thread::Builder::new()
                 .name("recursh-compact".into())
                 .spawn_scoped(scope, || {
-                    if rustix::process::nice(10).is_ok() {
-                        let _ = self.compact_online();
-                    }
+                    let _ = self.compact_online();
                 });
             if let Ok(handle) = worker {
                 let _ = handle.join();

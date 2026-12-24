@@ -21,6 +21,7 @@
 
 ### Fixed
 
+- Run background compaction even when lowering its thread priority is unavailable. It previously skipped compaction entirely in that case, and now runs at normal priority.
 - Drop observed hostnames when the batches that carried them are purged or retired, and delete a revoked writer's cached names on the owner and on the revoked device.
 - Report a batch whose contents no longer match its hash as `unauthenticated` instead of complete, for this device as well as its peers, and stop it from consuming examination slots until the file changes.
 - Keep a valid inventory visible when the private hostname cache cannot be written.
