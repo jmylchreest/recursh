@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.0.5] - 2026-12-24
+
 ### Added
 
 - Show verified hostname observations, roles and checkpoint availability in `devices` and `sync --status`. Keep previously seen names in encrypted private state and flag missing, rolled-back or unauthenticated checkpoints. Add `devices files` to map published batches to writers and `devices pair` for guided pairing.
@@ -17,7 +19,7 @@
 
 ### Removed
 
-- Remove `recursh recap` and its scene, statistics and HTML preview. The picker keeps its own animation hash.
+- Remove `recursh recap` and its scene, statistics and HTML preview. The picker keeps its own animation hash. This is a breaking change shipped in a patch release and there is no replacement command.
 
 ### Fixed
 
