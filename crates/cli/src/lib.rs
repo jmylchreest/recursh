@@ -27,10 +27,13 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+/// The crate version, plus build metadata naming the commit when built from git.
+const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), env!("RECURSH_GIT_SUFFIX"));
+
 #[derive(Parser)]
 #[command(
     name = "recursh",
-    version,
+    version = VERSION,
     about = "Local encrypted shell history. Run without arguments for live search."
 )]
 struct Cli {
@@ -609,4 +612,12 @@ fn audit(history: &recursh_core::History, store: &Store, id: &Identity) -> Resul
         history.len()
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn version_reports_the_crate_version() {
+        assert!(super::VERSION.starts_with(env!("CARGO_PKG_VERSION")));
+    }
 }
