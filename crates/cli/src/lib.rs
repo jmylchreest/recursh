@@ -106,6 +106,9 @@ enum Action {
     Devices {
         #[command(subcommand)]
         command: Option<sharing::Devices>,
+        /// Emit one JSON object per device instead of a table or line.
+        #[arg(long)]
+        json: bool,
     },
     /// Publish encrypted history or check local exchange progress.
     Sync {
@@ -405,17 +408,16 @@ fn dispatch(action: Action, store: &Store, id: &Identity) -> Result<()> {
         | Action::Hook { .. } => return read_history(action, store, id),
         _ => {}
     }
+    let json = matches!(
+        &action,
+        Action::Devices { json: true, .. }
+            | Action::Devices {
+                command: Some(sharing::Devices::Files { json: true, .. }),
+                ..
+            }
+    );
     let op = match action {
-        Action::Devices { command } => command.map_or_else(
-            || {
-                if io::stdout().is_terminal() {
-                    Operation::Overview
-                } else {
-                    Operation::Devices
-                }
-            },
-            Into::into,
-        ),
+        Action::Devices { command, .. } => command.map_or(Operation::Devices, Into::into),
         Action::Sync {
             compact: true,
             dry_run,
@@ -435,11 +437,15 @@ fn dispatch(action: Action, store: &Store, id: &Identity) -> Result<()> {
     };
     let key = cached(id)?;
     store.provision(id, &key)?;
-    writeln!(
-        out,
-        "{}",
-        store.exchange(id, &key, &Root::Data.resolve()?, op)?
-    )?;
+    let output = store.exchange(id, &key, &Root::Data.resolve()?, op)?;
+    let format = if json {
+        sharing::Format::Json
+    } else if io::stdout().is_terminal() {
+        sharing::Format::Table
+    } else {
+        sharing::Format::Lines
+    };
+    writeln!(out, "{}", sharing::render(&output, format)?)?;
     Ok(())
 }
 

@@ -5,7 +5,11 @@ mod admin;
 mod checkpoint;
 mod compact;
 mod devices;
-pub use admin::Summary;
+pub use admin::{Summary, SyncState};
+pub use devices::{
+    BatchFile, BatchState, CheckpointDetail, DeviceDetail, DeviceFiles, DeviceRow, Location,
+    Progress, Role, Status,
+};
 mod maintenance;
 mod snapshot;
 use age::{pq, secrecy::ExposeSecret};
@@ -363,9 +367,19 @@ impl Drop for Kit {
     }
 }
 
+/// What an operation produced. Listings stay typed so a renderer decides the
+/// columns, the line format and any machine format.
+#[derive(Debug)]
+pub enum Output {
+    Text(String),
+    Devices(Vec<DeviceRow>),
+    Detail(DeviceDetail),
+    Files(Vec<DeviceFiles>),
+    Progress(Progress),
+}
+
 pub enum Operation {
     Devices,
-    Overview,
     Files(Option<String>),
     Pairing,
     CreateGroup,
@@ -591,7 +605,7 @@ impl Session<'_> {
             "Compare this fingerprint on the owner before pairing: {pin}"
         ))
     }
-    fn pair(&self, pin: &str, group: &Group) -> Result<String> {
+    fn pair(&self, pin: &str, group: &Group) -> Result<Vec<DeviceRow>> {
         check_pin(pin)?;
         let mut roster = Roster::latest(&self.dir, &group.roster.owner, Some(&group.roster))?;
         if roster.members[0] != self.device.public {
@@ -613,7 +627,20 @@ impl Session<'_> {
         self.store.validate(self.id)?;
         next.roster.publish(&self.dir, &self.device)?;
         self.commit(&next)?;
-        self.overview(Some(&next), false)
+        self.rows(Some(&next))
+    }
+
+    fn create_group(&self) -> Result<Vec<DeviceRow>> {
+        let owner = self.device.public.fingerprint()?;
+        let roster = Roster {
+            owner,
+            members: vec![self.device.public.clone()],
+            removed: vec![],
+        };
+        let next = self.cursor(roster)?;
+        next.roster.publish(&self.dir, &self.device)?;
+        self.commit(&next)?;
+        self.rows(Some(&next))
     }
 
     fn sync(&self, mut group: Group, limits: BatchLimits) -> Result<(String, usize)> {
@@ -859,7 +886,7 @@ impl Store {
     /// Execute an explicit exchange or offline recovery operation.
     /// # Errors
     /// Rejects untrusted objects, conflicting membership or unavailable storage.
-    pub fn exchange(&self, id: &Identity, key: &Key, dir: &Path, op: Operation) -> Result<String> {
+    pub fn exchange(&self, id: &Identity, key: &Key, dir: &Path, op: Operation) -> Result<Output> {
         let lock = self.local_file("exchange-lock", true)?;
         if matches!(op, Operation::Tick) {
             lock.try_lock().map_err(|_| Error::Busy)?;
@@ -873,7 +900,6 @@ impl Store {
             Operation::Progress
                 | Operation::Visibility(..)
                 | Operation::Devices
-                | Operation::Overview
                 | Operation::Files(_)
                 | Operation::Pairing
                 | Operation::Info(_)
@@ -898,19 +924,22 @@ impl Store {
             self.session(id, key, dir)?
         };
         match op {
-            Operation::Visibility(pin, visible) => {
-                s.visibility(&group.ok_or(MISSING)?, &pin, visible)
-            }
-            Operation::Info(pin) => s.info(group.as_ref(), pin.as_deref()),
-            Operation::Rename(pin, name) => s.rename(group.as_ref(), pin.as_deref(), &name),
-            Operation::Pending => s.pending(&group.ok_or(MISSING)?),
-            Operation::Revoke(pin) => s.revoke(group.ok_or(MISSING)?, &pin),
-            Operation::Purge(event, dry) => s.purge(group.as_ref(), &event, dry),
-            Operation::CheckKey(path) => s.check_key(&path),
-            Operation::Progress => s.progress(group.as_ref()),
-            Operation::Overview => s.overview(group.as_ref(), true),
-            Operation::Files(selector) => s.files(&group.ok_or(MISSING)?, selector.as_deref()),
-            Operation::Pairing => s.pairing(group.as_ref()),
+            Operation::Visibility(pin, visible) => s
+                .visibility(&group.ok_or(MISSING)?, &pin, visible)
+                .map(Output::Text),
+            Operation::Info(pin) => s.detail(group.as_ref(), pin.as_deref()).map(Output::Detail),
+            Operation::Rename(pin, name) => s
+                .rename(group.as_ref(), pin.as_deref(), &name)
+                .map(Output::Detail),
+            Operation::Pending => s.pending(&group.ok_or(MISSING)?).map(Output::Text),
+            Operation::Revoke(pin) => s.revoke(group.ok_or(MISSING)?, &pin).map(Output::Text),
+            Operation::Purge(event, dry) => s.purge(group.as_ref(), &event, dry).map(Output::Text),
+            Operation::CheckKey(path) => s.check_key(&path).map(Output::Text),
+            Operation::Progress => s.progress(group.as_ref()).map(Output::Progress),
+            Operation::Files(selector) => s
+                .files(&group.ok_or(MISSING)?, selector.as_deref())
+                .map(Output::Files),
+            Operation::Pairing => s.pairing(group.as_ref()).map(Output::Text),
             Operation::Automatic(auto) => {
                 let mut g = group.ok_or(MISSING)?;
                 if auto && !g.automatic {
@@ -921,7 +950,7 @@ impl Store {
                 s.commit(&g)?;
                 // Report the committed mode in the same shape as `sync --status`.
                 let current = self.group(key)?;
-                s.progress(current.as_ref())
+                s.progress(current.as_ref()).map(Output::Progress)
             }
             Operation::Tick => {
                 let g = group.ok_or(MISSING)?;
@@ -930,36 +959,33 @@ impl Store {
                     let (message, objects) = s.sync(g, SYNC_LIMITS)?;
                     drop(lock);
                     s.background_compaction(objects, last_scan);
-                    Ok(message)
+                    Ok(Output::Text(message))
                 } else {
-                    Ok(String::new())
+                    Ok(Output::Text(String::new()))
                 }
             }
-            Operation::Devices => s.overview(group.as_ref(), false),
+            Operation::Devices => s.rows(group.as_ref()).map(Output::Devices),
             Operation::CreateGroup => {
                 if group.is_some() {
                     return Err(Error::Changed);
                 }
-                let owner = s.device.public.fingerprint()?;
-                let roster = Roster {
-                    owner,
-                    members: vec![s.device.public.clone()],
-                    removed: vec![],
-                };
-                let next = s.cursor(roster)?;
-                next.roster.publish(&s.dir, &s.device)?;
-                s.commit(&next)?;
-                s.overview(Some(&next), false)
+                s.create_group().map(Output::Devices)
             }
-            Operation::Join(owner) => s.invite(&owner, group.as_ref()),
-            Operation::Approve(pin) => s.pair(&pin, &group.ok_or(MISSING)?),
-            Operation::Compact { dry_run } => s.compact(&group.ok_or(MISSING)?, dry_run),
-            Operation::Sync => Ok(s.sync(group.ok_or(MISSING)?, SYNC_LIMITS)?.0),
-            Operation::Create(path) => s.create(&path),
-            Operation::Backup(path) => s.backup(&path),
-            Operation::Verify(file, backup) => s.recover(&file, &backup, false),
-            Operation::Reconcile(file, source) => s.reconcile(&file, source.as_deref()),
-            Operation::Restore(file, backup) => s.recover(&file, &backup, true),
+            Operation::Join(owner) => s.invite(&owner, group.as_ref()).map(Output::Text),
+            Operation::Approve(pin) => s.pair(&pin, &group.ok_or(MISSING)?).map(Output::Devices),
+            Operation::Compact { dry_run } => {
+                s.compact(&group.ok_or(MISSING)?, dry_run).map(Output::Text)
+            }
+            Operation::Sync => s
+                .sync(group.ok_or(MISSING)?, SYNC_LIMITS)
+                .map(|(message, _)| Output::Text(message)),
+            Operation::Create(path) => s.create(&path).map(Output::Text),
+            Operation::Backup(path) => s.backup(&path).map(Output::Text),
+            Operation::Verify(file, backup) => s.recover(&file, &backup, false).map(Output::Text),
+            Operation::Reconcile(file, source) => {
+                s.reconcile(&file, source.as_deref()).map(Output::Text)
+            }
+            Operation::Restore(file, backup) => s.recover(&file, &backup, true).map(Output::Text),
         }
     }
     /// Merge verified peer batches into an ephemeral search view.
