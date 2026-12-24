@@ -1619,7 +1619,7 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
 name = "recursh-cli"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "anyhow",
  "base64ct",
@@ -1648,7 +1648,7 @@ dependencies = [
 
 [[package]]
 name = "recursh-core"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "indicis",
  "regex",
@@ -1660,7 +1660,7 @@ dependencies = [
 
 [[package]]
 name = "recursh-store"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "aes-gcm",
  "age",
