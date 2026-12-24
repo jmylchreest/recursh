@@ -22,10 +22,13 @@ zeroize = "=1.9.2"
 
 [profile.release]
 strip = true
+# Whole-program optimisation shrinks the binary by about a fifth and lets the
+# optimiser inline across crates, which also helps the hot capture and search paths.
+lto = "fat"
+codegen-units = 1
 
 [profile.dist]
 inherits = "release"
-lto = "thin"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

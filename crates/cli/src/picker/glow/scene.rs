@@ -1,11 +1,11 @@
 //! Sample the same scene for RGB images and terminal quadrant cells.
 #![allow(clippy::suboptimal_flops, reason = "keep wave equations readable")]
 use super::super::palette::Animation;
+use super::noise;
 use super::{
     Colors, Rgb, blend,
     curtain::{Curtain, drift},
 };
-use crate::recap::noise;
 
 pub(super) enum Column {
     Aurora(Curtain),

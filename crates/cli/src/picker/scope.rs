@@ -177,13 +177,11 @@ impl Screen {
                     (KeyCode::Enter, _)
                         if edited && matches!(matches.get(selected), Some(Choice::Host(_))) =>
                     {
-                        break 'refresh Some(marked.first().map_or_else(
-                            || {
-                                if current.1.scope.shared {
-                                    Choice::Global
-                                } else {
-                                    Choice::Local
-                                }
+                        break 'refresh Some(marked.first().map_or(
+                            if current.1.scope.shared {
+                                Choice::Global
+                            } else {
+                                Choice::Local
                             },
                             |host| Choice::Host(host.clone()),
                         ));

@@ -17,6 +17,14 @@ use std::{
 use unicode_width::UnicodeWidthStr;
 
 type Rgb = [u8; 3];
+
+/// A cheap integer hash for animation jitter, kept beside its only consumers.
+#[allow(clippy::cast_precision_loss, reason = "a bounded hash ratio")]
+pub(super) fn noise(mut n: u32) -> f32 {
+    n = (n ^ (n >> 16)).wrapping_mul(0x7feb_352d);
+    n = (n ^ (n >> 15)).wrapping_mul(0x846c_a68b);
+    (n ^ (n >> 16)) as f32 / u32::MAX as f32
+}
 #[derive(Clone, Copy)]
 pub enum Pulse {
     Open,
@@ -101,7 +109,7 @@ impl Glow {
         // Offset only the sky clock. Input pulses still start at zero, and
         // playback already carries the origin through settings previews.
         let start = Instant::now();
-        let phase = Duration::from_secs_f32(crate::recap::noise(seed) * 300.);
+        let phase = Duration::from_secs_f32(noise(seed) * 300.);
         Self {
             session: Session::default(),
             motion,

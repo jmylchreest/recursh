@@ -8,7 +8,6 @@ mod filter;
 mod import;
 mod matching;
 mod picker;
-mod recap;
 #[cfg(target_os = "linux")]
 mod secret_service;
 mod setup;
@@ -47,8 +46,6 @@ enum Action {
         #[arg(long, default_value = "zsh")]
         shell: String,
     },
-    /// Recap a year of history, or preview with --demo.
-    Recap(recap::Options),
     /// Find distinct commands matching all fragments.
     Search {
         /// Override the matching mode.
@@ -316,11 +313,6 @@ pub fn run() -> Result<()> {
             ..View::default()
         },
     });
-    if let Action::Recap(ref opts) = action
-        && opts.demo
-    {
-        return opts.run(None);
-    }
     let mut out = io::stdout();
     if let Action::Init { no_bind, shell } = action {
         let script = shells::script(&shell)?;
@@ -409,7 +401,6 @@ fn dispatch(action: Action, store: &Store, id: &Identity) -> Result<()> {
         Action::Search { .. }
         | Action::History { .. }
         | Action::Stats { .. }
-        | Action::Recap(_)
         | Action::Audit { .. }
         | Action::Hook { .. } => return read_history(action, store, id),
         _ => {}
@@ -472,7 +463,6 @@ fn open_history<'a>(
     key: &'a Key,
 ) -> Result<(recursh_store::LiveHistory<'a>, bool)> {
     let global = match action {
-        Action::Recap(opts) => opts.scope.global()?,
         Action::Audit { shared, .. } => *shared,
         Action::Search { view, .. } | Action::History { view } | Action::Stats { view, .. } => {
             view.scope.global()?
@@ -505,7 +495,6 @@ fn read_history(action: Action, store: &Store, id: &Identity) -> Result<()> {
     let history = live.history();
     let check = || store.validate(id);
     let (mut view, query, all, interactive, widget) = match action {
-        Action::Recap(opts) => return opts.run(Some(history)),
         Action::Search {
             mode,
             ranking,

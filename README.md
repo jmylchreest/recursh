@@ -30,8 +30,6 @@ cargo install --locked --path crates/cli
 
 ### Set up your shell
 
-Run `recursh recap --demo` to try Recursh with fictional data before enabling history capture.
-
 For search, run **one** of these commands in an interactive shell. Add it to your shell startup file to keep it.
 
 ```sh
@@ -93,7 +91,7 @@ Start a command with a space to skip capture. In Zsh or Bash, set `RECURSH_PRIVA
 
 ## Guides
 
-- [Settings, filters, imports and recaps](docs/local.md)
+- [Settings, filters and imports](docs/local.md)
 - [Pairing, sync and recovery](docs/sharing.md)
 - [Security and limitations](docs/security.md)
 - [Contributing](CONTRIBUTING.md), [roadmap](TODO/README.md) and [changes](CHANGELOG.md)
