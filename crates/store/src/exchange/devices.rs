@@ -156,10 +156,9 @@ fn stamp(meta: &std::fs::Metadata) -> u64 {
     meta.modified()
         .ok()
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map_or_else(
-            || meta.len(),
-            |since| u64::try_from(since.as_nanos()).unwrap_or(u64::MAX),
-        )
+        .map_or(meta.len(), |since| {
+            u64::try_from(since.as_nanos()).unwrap_or(u64::MAX)
+        })
 }
 
 pub(super) fn cache_key(p: &Public) -> String {
