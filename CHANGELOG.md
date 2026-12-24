@@ -8,12 +8,15 @@
 
 ### Changed
 
-- Use Fine graphics for interactive Recap on supported local terminals when Motion is Auto or Fine and the renderer is Rich. Any other motion or renderer setting falls back to half-block animation.
 - Keep Auto motion still over SSH. F2 shows how Auto resolves in the current Rich picker and supports Tab and Shift-Tab between settings groups.
 - Print the same device line from `devices`, `devices create` and `devices approve`.
 - Report the backlog and device table from `sync --auto` and `sync --manual`, as `sync --status` already does.
 - Bound a device inspection to four batches and 32 MiB per device, 64 MiB across the peers in one command, and report `busy, retry` instead of waiting for an in-flight import. This device's own verification probes use a separate allowance so they never delay a peer's names.
 - Show an observed hostname only while that device's signed checkpoint can be read.
+
+### Removed
+
+- Remove `recursh recap` and its scene, statistics and HTML preview. The picker keeps its own animation hash.
 
 ### Fixed
 

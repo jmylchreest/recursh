@@ -1,7 +1,7 @@
 //! Smoothly drifting folds with finer rays that stretch above the lower edge.
 #![allow(clippy::suboptimal_flops, reason = "keep wave equations readable")]
+use super::noise;
 use super::{Rgb, blend};
-use crate::recap::noise;
 
 #[allow(
     clippy::cast_possible_truncation,

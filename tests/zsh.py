@@ -519,19 +519,7 @@ def exercise(root):
         assert b"imported-fish" not in cli("search", "imported-", "--exit", "<1")
         assert json.loads(cli("status", "--json"))["local"]["imported"] == 4
         assert b"4 imported" in cli("status")
-        demo = Path(root) / "demo.ndjson"
-        demo.write_bytes(cli("recap", "--demo", "--export"))
-        assert b"Would import 15295" in cli("import", "atuin", demo, "--dry-run")
         assert not cli("search", "@atlas")
-        exported = [json.loads(line) for line in cli("recap", "--local", "--year", "2023", "--export").splitlines()]
-        assert len(exported) == 4, exported
-        assert {e["command"] for e in exported} == {"echo imported-" + shell for shell in ("zsh", "bash", "fish", "atuin")}
-        assert b"4 commands" in cli("recap", "--year", "2023", "--plain")
-        html = cli("recap", "--year", "2023", "--html")
-        assert b"2023" in html[:300] and b"4 commands" in html and b"echo imported-" in html
-        assert b"DEMO" not in html[:1500]
-        assert cli("recap", "--year", "1900", "--export") == b""
-        assert b"\x1b[48;2;" not in command("recursh recap --demo")
         config.write_text('[ui]\nstyle="expanded"\n')
         command("export COLORTERM=truecolor")
         send("\x12")
@@ -685,21 +673,6 @@ def exercise(root):
         send("\x1b")
         expect("READY> ")
         command("unset NO_COLOR")
-        send("recursh recap --demo\r")
-        assert b"\x1b_Ga=T" not in expect("THE YEAR")
-        send(" ")
-        expect("Space play")
-        send("\x1b[C")
-        expect("ON REPEAT")
-        send("q")
-        expect("\x1b[?1049l")
-        expect("READY> ")
-        send("SSH_TTY='' TERM=xterm-kitty recursh recap --demo\r")
-        frame = expect("THE YEAR")
-        assert b"\x1b_Ga=T,f=24," in frame and b"s=400,v=192,c=100,r=24," in frame
-        send("q")
-        assert b"\x1b_Ga=d,d=I," in expect("\x1b[?1049l")
-        expect("READY> ")
         for key, label in [("?", "Command details"), ("\x1bOQ", "Picker settings")]:
             for op in ["purge", "lock"]:
                 command("echo modal-check")

@@ -238,23 +238,6 @@ Import accepts UTF-8 files up to 64 MiB. It screens commands and writes to a sep
 - Native imports use the source type, timestamp, text and repetition count. Identical records from separate files can merge.
 - Bash history without timestamps can lose multiline boundaries. Fish imports read `cmd` and `when`. Unknown durations use `null`. Duration and exit comparisons skip unknown values. Extended Zsh history can supply duration even when exit status is missing.
 
-## Recaps and exports
-
-```sh
-recursh recap --local --year 2025
-recursh recap --plain
-recursh recap --demo --html > recap.html
-recursh recap --demo --export > recap.ndjson
-```
-
-Recap uses Fine graphics (4 × 8 pixels per cell) on supported local terminals when Motion is Auto or Fine and the renderer is Rich. SSH, multiplexers, a non-Rich renderer, `motion = "off"`, `"subtle"` or `"ambient"`, and other RGB terminals use half-block animation.
-
-The default is the current UTC year and your search scope. Space pauses, Left and Right switch cards and Q exits. Redirected output, `NO_COLOR` and limited terminals get a text summary unless you request a specific format.
-
-Command volume changes aurora brightness, active days change star density and host count changes the colours. Every execution counts. Success rates exclude unknown exits. Runtime adds recorded durations, including overlapping jobs.
-
-**Keep real exports private.** Removing `--demo` uses real history. HTML can reveal commands and hostnames. Atuin-style NDJSON includes plaintext commands, paths, timestamps and sessions. Unknown exit statuses use -1 and may be skipped on import. An empty year produces no NDJSON rows.
-
 ## Local directory defaults
 
 Use `recursh status --verbose` to inspect the layout. Ordinary capture writes private state. The optional exchange uses the separate data root. The Windows layout is implemented in the portable core, with native CLI and credential support still pending.
