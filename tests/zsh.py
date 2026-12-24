@@ -673,6 +673,33 @@ def exercise(root):
         send("\x1b")
         expect("READY> ")
         command("unset NO_COLOR")
+        # Session gating decides whether the picker draws pixel graphics at all,
+        # so exercise the composition rather than the unit matrix alone.
+        config.write_text('[ui]\nstyle="expanded"\n')
+        command("export COLORTERM=truecolor")
+
+        def picker_frame():
+            send("\x12")
+            head = expect("F2 Setup")
+            send("\x1b")
+            return head + b"F2 Setup" + expect("READY> ")
+
+        # Local, no multiplexer and no SSH: pixel graphics, removed again on exit.
+        command("unset SSH_TTY TMUX; export TERM=xterm-kitty")
+        frame = picker_frame()
+        assert b"\x1b_Ga=T,f=24," in frame, frame[-600:]
+        assert b"\x1b_Ga=d,d=I," in frame, frame[-600:]
+        # A multiplexer never passes pixel graphics through.
+        command("unset SSH_TTY; export TMUX=1")
+        assert b"\x1b_Ga=T,f=24," not in picker_frame()
+        # Auto motion stays still over SSH.
+        command("unset TMUX; export SSH_TTY=synthetic")
+        assert b"\x1b_Ga=T,f=24," not in picker_frame()
+        # An explicit Fine choice still overrides Auto.
+        config.write_text('[ui]\nstyle="expanded"\nmotion="fine"\n')
+        assert b"\x1b_Ga=T,f=24," in picker_frame()
+        config.write_text('[ui]\nstyle="expanded"\n')
+        command("unset TMUX; export TERM=xterm SSH_TTY=synthetic")
         for key, label in [("?", "Command details"), ("\x1bOQ", "Picker settings")]:
             for op in ["purge", "lock"]:
                 command("echo modal-check")
