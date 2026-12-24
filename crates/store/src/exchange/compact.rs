@@ -319,10 +319,10 @@ mod tests {
         assert!(a.end(&key)? > before);
         assert_eq!(a.history(&id, &key)?.len(), 129);
         assert_eq!(writer.published_objects(&group()?.roster)?.len(), 1);
-        assert!(
-            a.exchange(&id, &key, &dir, Operation::Sync)?
-                .starts_with("Published 1 ")
-        );
+        assert!(matches!(
+            a.exchange(&id, &key, &dir, Operation::Sync)?,
+            crate::exchange::Output::Text(message) if message.starts_with("Published 1 ")
+        ));
         Ok(())
     }
 

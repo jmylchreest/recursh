@@ -1,3 +1,4 @@
+use super::devices::{DeviceDetail, Role};
 use super::{
     BAD, Error, Group, HashMap, HashSet, Identity, Key, Operation, Path, Public, Request, Result,
     Roster, Serialize, Session, Signed, Store, decode, encode, fs, kit_read, now, open, pq, read,
@@ -182,45 +183,21 @@ impl Session<'_> {
         }
         .into())
     }
-    pub(super) fn role(g: Option<&Group>, p: &Public) -> &'static str {
+    pub(super) fn role(g: Option<&Group>, p: &Public) -> Role {
         match g {
-            None => "local",
-            Some(group) if !group.roster.members.contains(p) => "pending",
-            Some(group) if !group.roster.active(p) => "revoked",
-            Some(group) if p == &group.roster.members[0] => "owner",
-            _ => "member",
+            None => Role::Local,
+            Some(group) if !group.roster.members.contains(p) => Role::Pending,
+            Some(group) if !group.roster.active(p) => Role::Revoked,
+            Some(group) if p == &group.roster.members[0] => Role::Owner,
+            _ => Role::Member,
         }
-    }
-    pub(super) fn describe(
-        &self,
-        g: Option<&Group>,
-        p: &Public,
-        names: &HashMap<String, String>,
-        excluded: &HashSet<String>,
-    ) -> Result<String> {
-        let role = Self::role(g, p);
-        let location = if p == &self.device.public {
-            "Local"
-        } else {
-            "Peer"
-        };
-        let name = names.get(&p.writer).map_or("-", String::as_str);
-        let suffix = if excluded.contains(&p.writer) {
-            "  excluded"
-        } else {
-            ""
-        };
-        Ok(format!(
-            "{location} {}  {role:<8}  {name}{suffix}",
-            p.fingerprint()?
-        ))
     }
     pub(super) fn rename(
         &self,
         g: Option<&Group>,
         selector: Option<&str>,
         name: &str,
-    ) -> Result<String> {
+    ) -> Result<DeviceDetail> {
         let p = self.resolve(g, selector)?;
         let mut names = self.store.names(self.key)?;
         if name.is_empty()
@@ -238,7 +215,7 @@ impl Session<'_> {
         names.insert(p.writer.clone(), name.into());
         self.store
             .replace("aliases", &seal(self.key, NAMES, &encode(&names)?)?)?;
-        self.info(g, Some(name))
+        self.detail(g, Some(name))
     }
     pub(super) fn pending(&self, g: &Group) -> Result<String> {
         let r = Roster::latest(&self.dir, &g.roster.owner, Some(&g.roster))?;

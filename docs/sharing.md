@@ -24,7 +24,7 @@ Run `echo shared-example` on the first machine, then `recursh sync`. Once the fi
 
 Run `recursh devices pair` for instructions specific to this installation. On a new machine, `recursh devices pair OWNER_FINGERPRINT` is equivalent to `devices join`. Always verify full fingerprints on both machines before approval.
 
-`recursh devices` shows a table in a terminal. Piped output retains full fingerprints. `recursh sync --status` shows the local backlog and the same table. `recursh devices create` and `recursh devices approve` print the same piped line. Complete means every batch in the last signed checkpoint is present here. It cannot confirm remote delivery or whether a newer checkpoint exists, and presence is not authentication: only the batches an inspection examined are checked against their hashes.
+`recursh devices` shows a table in a terminal and a line when piped, retaining full fingerprints either way. `recursh devices create` and `recursh devices approve` follow the same rule. Add `--json` to `recursh devices` or `recursh devices files` for a stable machine format. `recursh sync --status` shows the local backlog and the same table. Complete means every batch in the last signed checkpoint is present here. It cannot confirm remote delivery or whether a newer checkpoint exists, and presence is not authentication: only the batches an inspection examined are checked against their hashes.
 
 The local hostname comes from the OS. Recursh keeps peer names and execution times in encrypted private state, keyed by writer. Each inspection examines up to four batches per device, newest first, skipping any that exceed the remaining read allowance of 32 MiB per device and 64 MiB across the peers in one command. This device's own probes only verify, so they draw on a separate allowance and never delay a peer's names. The newest observed execution determines the displayed name. Both limits can defer examination to a later run, so a large initial sync, a large group or a hostname selector can need more than one inspection to catch up. No plaintext hostname is added to exchange files.
 
@@ -53,7 +53,7 @@ New groups publish automatically. The hook tries to flush on the first eligible 
 | `recursh devices pair` | Show the pairing steps for this installation. |
 | `recursh devices pair OWNER` | Request access, exactly as `devices join`. |
 | `recursh devices info NAME` | Show identity, observed hostname and checkpoint detail. |
-| `recursh devices files [NAME]` | List checkpoint and batch files by writer. |
+| `recursh devices files [NAME]` | List checkpoint and batch files by writer. Add `--json` for a machine format. |
 | `recursh devices rename laptop` | Give this installation a local label. |
 | `recursh devices rename DEVICE NAME` | Label a peer without changing recorded hostnames. |
 | `recursh devices exclude NAME` | Hide a peer from local searches. The peer still receives publications. |

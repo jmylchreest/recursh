@@ -1,6 +1,13 @@
 #![allow(clippy::unwrap_used)]
 use recursh_core::{Event, History};
-use recursh_store::{Identity, Key, Store, exchange::Operation, identifier};
+use recursh_store::{
+    Identity, Key, Store,
+    exchange::{
+        BatchState, DeviceDetail, DeviceFiles, DeviceRow, Location, Operation, Output, Progress,
+        Status,
+    },
+    identifier,
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -25,16 +32,47 @@ impl Host {
             dir: base.join("exchange"),
         }
     }
-    fn run(&self, op: Operation) -> Result<String, recursh_store::Error> {
+    fn run(&self, op: Operation) -> Result<Output, recursh_store::Error> {
         self.store.exchange(&self.id, &self.key, &self.dir, op)
     }
+    fn text(&self, op: Operation) -> String {
+        match self.run(op).unwrap() {
+            Output::Text(text) => text,
+            other => panic!("expected text, got {other:?}"),
+        }
+    }
+    fn rows(&self, op: Operation) -> Vec<DeviceRow> {
+        match self.run(op).unwrap() {
+            Output::Devices(rows) => rows,
+            other => panic!("expected devices, got {other:?}"),
+        }
+    }
+    fn detail(&self, op: Operation) -> DeviceDetail {
+        match self.run(op).unwrap() {
+            Output::Detail(detail) => detail,
+            other => panic!("expected detail, got {other:?}"),
+        }
+    }
+    fn files(&self, op: Operation) -> Vec<DeviceFiles> {
+        match self.run(op).unwrap() {
+            Output::Files(list) => list,
+            other => panic!("expected files, got {other:?}"),
+        }
+    }
+    fn progress(&self, op: Operation) -> Progress {
+        match self.run(op).unwrap() {
+            Output::Progress(progress) => progress,
+            other => panic!("expected progress, got {other:?}"),
+        }
+    }
+    fn peer(&self, op: Operation) -> DeviceRow {
+        self.rows(op)
+            .into_iter()
+            .find(|row| row.location == Location::Peer)
+            .expect("a peer row")
+    }
     fn pin(&self) -> String {
-        self.run(Operation::Devices)
-            .unwrap()
-            .split_whitespace()
-            .nth(1)
-            .unwrap()
-            .to_owned()
+        self.rows(Operation::Devices)[0].fingerprint.clone()
     }
     fn record(&self, command: &str) {
         self.record_at(command, "laptop", 10);
@@ -148,7 +186,7 @@ fn restore_keeps_fresh_identity_and_never_republishes() {
     assert_eq!(b.pin(), pin);
     assert_eq!(b.count(false), 1);
     b.run(Operation::CreateGroup).unwrap();
-    assert!(b.run(Operation::Sync).unwrap().starts_with("No new"));
+    assert!(b.text(Operation::Sync).starts_with("No new"));
     fs::write(&backup, b"damaged").unwrap();
     assert!(b.run(Operation::Verify(kit, backup)).is_err());
 }
@@ -178,18 +216,23 @@ fn local_until_enrolled_then_automatic_and_revocable() {
     assert!(!a.dir.exists());
     a.run(Operation::CreateGroup).unwrap();
     b.run(Operation::Join(a.pin())).unwrap();
-    assert!(a.run(Operation::Pending).unwrap().contains(&b.pin()));
+    assert!(a.text(Operation::Pending).contains(&b.pin()));
     a.record("unsent");
     a.run(Operation::Approve(b.pin())).unwrap();
     tick(&b);
     a.run(Operation::Rename(Some(b.pin()), "laptop".into()))
         .unwrap();
-    assert!(
-        a.run(Operation::Info(Some("laptop".into())))
-            .unwrap()
-            .contains(&b.pin())
+    assert_eq!(
+        a.detail(Operation::Info(Some("laptop".into())))
+            .row
+            .fingerprint,
+        b.pin()
     );
-    assert!(!b.run(Operation::Devices).unwrap().contains("laptop"));
+    assert!(!b.rows(Operation::Devices).iter().any(|row| {
+        row.alias.as_deref() == Some("laptop")
+            || row.host == "laptop"
+            || row.names.contains_key("laptop")
+    }));
     a.record("visible");
     tick(&a);
     assert_eq!(b.count(true), 1);
@@ -308,10 +351,12 @@ fn checkpoint_detects_missing_and_rollback() {
     let first = fs::read(&checkpoint).unwrap();
     let data = fs::read(&batch).unwrap();
     fs::remove_file(&batch).unwrap();
-    assert!(
-        b.run(Operation::Info(Some(a.pin())))
-            .unwrap()
-            .contains("1 missing")
+    assert_eq!(
+        b.detail(Operation::Info(Some(a.pin())))
+            .checkpoint
+            .expect("a checkpoint")
+            .missing,
+        1
     );
     assert!(
         b.store
@@ -322,24 +367,29 @@ fn checkpoint_detects_missing_and_rollback() {
     a.record("second");
     a.run(Operation::Sync).unwrap();
     assert_eq!(b.count(true), 2);
-    let check_status = |expected: &str| {
-        let table = b.run(Operation::Progress).unwrap();
-        let row = table.lines().find(|s| s.starts_with("Peer")).unwrap();
-        assert!(row.ends_with(expected));
-        assert_eq!(
-            row.split_whitespace().skip(4).take(2).collect::<Vec<_>>(),
-            ["-", "-"]
-        );
-        let piped = b.run(Operation::Devices).unwrap();
-        assert!(piped.contains(&format!("batches=-  missing=-  {expected}")));
+    let check_status = |expected: Status| {
+        let progress = b.progress(Operation::Progress);
+        let row = progress
+            .devices
+            .iter()
+            .find(|row| row.location == Location::Peer)
+            .expect("a peer row");
+        assert_eq!(row.status, expected);
+        assert_eq!((row.batches, row.missing), (None, None));
+        assert_eq!(b.peer(Operation::Devices).status, expected);
         // A damaged checkpoint must not abort the listing for every device.
-        let files = b.run(Operation::Files(None)).unwrap();
-        assert!(files.contains(expected), "{files}");
+        let files = b.files(Operation::Files(None));
+        assert!(
+            files
+                .iter()
+                .any(|device| device.status == expected && device.checkpoint.is_none()),
+            "{files:?}"
+        );
     };
     fs::remove_file(&checkpoint).unwrap();
-    check_status("checkpoint missing");
+    check_status(Status::CheckpointMissing);
     fs::write(checkpoint, first).unwrap();
-    check_status("checkpoint rollback or conflict");
+    check_status(Status::CheckpointRollback);
     assert!(
         b.store
             .include_shared(&b.id, &b.key, &b.dir, &mut History::default())
@@ -573,12 +623,12 @@ fn compact_keeps_audiences_pending_commands_and_recovery_separate() {
     a.record("still-private");
     let before = published_files(&a.dir);
     assert_eq!(
-        a.run(Operation::Compact { dry_run: true }).unwrap(),
+        a.text(Operation::Compact { dry_run: true }),
         "Would compact 2 batches into 1"
     );
     assert_eq!(before, published_files(&a.dir));
     assert_eq!(
-        a.run(Operation::Compact { dry_run: false }).unwrap(),
+        a.text(Operation::Compact { dry_run: false }),
         "Compacted 2 batches into 1"
     );
     let after = published_files(&a.dir);
@@ -586,13 +636,13 @@ fn compact_keeps_audiences_pending_commands_and_recovery_separate() {
     live.refresh().unwrap();
     assert_eq!(commands(live.history()), expected);
     assert_eq!(
-        a.run(Operation::Compact { dry_run: false }).unwrap(),
+        a.text(Operation::Compact { dry_run: false }),
         "Nothing to compact"
     );
     assert_eq!(published_files(&a.dir), after);
     c.run(Operation::Restore(kit, a.dir.clone())).unwrap();
     assert_eq!(c.count(false), 2);
-    assert!(a.run(Operation::Sync).unwrap().starts_with("Published 1 "));
+    assert!(a.text(Operation::Sync).starts_with("Published 1 "));
     assert_eq!(b.count(true), 6);
 }
 
@@ -692,7 +742,7 @@ fn interrupted_compaction_keeps_one_view_across_checkpoint_switch() {
     assert_eq!(ids(live.history()), expected);
     assert_eq!(b.count(true), 2);
     assert_eq!(
-        a.run(Operation::Compact { dry_run: false }).unwrap(),
+        a.text(Operation::Compact { dry_run: false }),
         "Nothing to compact"
     );
 }
@@ -703,39 +753,38 @@ fn device_overview_and_checkpoint_files() {
     let a = Host::new(tmp.path(), "a");
     let b = Host::new(tmp.path(), "b");
     a.run(Operation::CreateGroup).unwrap();
-    assert!(a.run(Operation::Pairing).unwrap().contains(&a.pin()));
+    assert!(a.text(Operation::Pairing).contains(&a.pin()));
     b.run(Operation::Join(a.pin())).unwrap();
-    assert!(b.run(Operation::Pairing).unwrap().contains(&b.pin()));
+    assert!(b.text(Operation::Pairing).contains(&b.pin()));
     a.run(Operation::Approve(b.pin())).unwrap();
     b.run(Operation::Sync).unwrap();
     b.record("echo sample");
     b.run(Operation::Sync).unwrap();
-    let table = a.run(Operation::Overview).unwrap();
-    assert!(table.contains("HOSTNAME") && table.contains("laptop") && table.contains("complete"));
-    assert!(a.run(Operation::Progress).unwrap().contains(&table));
-    let host = Some("laptop".to_owned());
+    let peer = a.peer(Operation::Devices);
+    assert_eq!(peer.host, "laptop");
+    assert_eq!(peer.status, Status::Complete);
     assert!(
-        a.run(Operation::Info(host.clone()))
-            .unwrap()
-            .contains(&b.pin())
+        a.progress(Operation::Progress)
+            .devices
+            .iter()
+            .any(|row| row.host == "laptop")
     );
-    let files = a.run(Operation::Files(host)).unwrap();
-    assert!(files.contains(b.id.writer()) && !files.contains(a.id.writer()));
-    let filename = files
-        .lines()
-        .find(|line| {
-            Path::new(line)
-                .extension()
-                .is_some_and(|ext| ext == "batch")
-        })
-        .unwrap()
-        .trim();
-    fs::remove_file(a.dir.join(filename)).unwrap();
-    assert!(a.run(Operation::Overview).unwrap().contains("incomplete"));
+    let host = Some("laptop".to_owned());
+    assert_eq!(
+        a.detail(Operation::Info(host.clone())).row.fingerprint,
+        b.pin()
+    );
+    let files = a.files(Operation::Files(host));
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].writer, b.id.writer());
+    let filename = files[0].batches[0].name.clone();
+    fs::remove_file(a.dir.join(&filename)).unwrap();
+    assert_eq!(a.peer(Operation::Devices).status, Status::Incomplete);
     assert!(
-        a.run(Operation::Files(Some("laptop".into())))
-            .unwrap()
-            .contains(".batch  missing")
+        a.files(Operation::Files(Some("laptop".into())))[0]
+            .batches
+            .iter()
+            .any(|batch| batch.state == BatchState::Missing)
     );
 }
 
@@ -759,12 +808,15 @@ fn retained_names_follow_execution_time_and_reject_collisions() {
     ] {
         b.record_at(name, name, time);
         b.run(Operation::Sync).unwrap();
-        let info = a.run(Operation::Info(Some("old-example".into()))).unwrap();
-        assert!(info.contains(if time == 10 {
-            "Hostname old-example"
-        } else {
-            "Hostname new-example"
-        }));
+        let detail = a.detail(Operation::Info(Some("old-example".into())));
+        assert_eq!(
+            detail.row.host,
+            if time == 10 {
+                "old-example"
+            } else {
+                "new-example"
+            }
+        );
     }
     let cache = tmp
         .path()
@@ -772,15 +824,14 @@ fn retained_names_follow_execution_time_and_reject_collisions() {
         .join(format!("observed-hosts-v2-{}", b.id.writer()));
     let sealed = fs::read(&cache).unwrap();
     assert!(!String::from_utf8_lossy(&sealed).contains("new-example"));
-    a.run(Operation::Overview).unwrap();
+    a.rows(Operation::Devices);
     assert_eq!(fs::read(&cache).unwrap(), sealed);
     c.record_at("other", "old-example", 50);
     c.run(Operation::Sync).unwrap();
     assert!(a.run(Operation::Info(Some("old-example".into()))).is_err());
-    assert!(
-        a.run(Operation::Info(Some(b.pin())))
-            .unwrap()
-            .contains("new-example")
+    assert_eq!(
+        a.detail(Operation::Info(Some(b.pin()))).row.host,
+        "new-example"
     );
 }
 
@@ -795,11 +846,7 @@ fn observed_names_do_not_outlive_the_batches_that_carried_them() {
     b.run(Operation::Sync).unwrap();
     b.record_at("gone", "purged-example", 10);
     b.run(Operation::Sync).unwrap();
-    assert!(
-        a.run(Operation::Overview)
-            .unwrap()
-            .contains("purged-example")
-    );
+    assert_eq!(a.peer(Operation::Devices).host, "purged-example");
     let id = b
         .store
         .history(&b.id, &b.key)
@@ -810,8 +857,13 @@ fn observed_names_do_not_outlive_the_batches_that_carried_them() {
         .id
         .to_owned();
     b.run(Operation::Purge(id, false)).unwrap();
-    let table = a.run(Operation::Overview).unwrap();
-    assert!(!table.contains("purged-example"), "{table}");
+    let rows = a.rows(Operation::Devices);
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.host == "purged-example" || row.names.contains_key("purged-example")),
+        "{rows:?}"
+    );
     assert!(
         a.run(Operation::Info(Some("purged-example".into())))
             .is_err()
@@ -854,17 +906,19 @@ fn unauthenticated_batches_are_reported_and_never_starve_discovery() {
         bytes.push(0);
         fs::write(path, bytes).unwrap();
     }
-    let first = a.run(Operation::Overview).unwrap();
-    assert!(first.contains("unauthenticated"), "{first}");
+    assert_eq!(a.peer(Operation::Devices).status, Status::Unauthenticated);
     // The rejected batches stop consuming probes, so a later inspection reaches
     // the batches that were never examined.
-    let second = a.run(Operation::Overview).unwrap();
-    assert!(second.contains("unauthenticated"), "{second}");
+    assert_eq!(a.peer(Operation::Devices).status, Status::Unauthenticated);
     assert!(a.run(Operation::Info(Some("kept-one".into()))).is_ok());
     assert!(a.run(Operation::Info(Some("kept-two".into()))).is_ok());
     assert!(a.run(Operation::Info(Some("bad-one".into()))).is_err());
-    let files = a.run(Operation::Files(Some(b.pin()))).unwrap();
-    assert!(files.contains(".batch  unauthenticated"), "{files}");
+    assert!(
+        a.files(Operation::Files(Some(b.pin())))[0]
+            .batches
+            .iter()
+            .any(|batch| batch.state == BatchState::Unauthenticated)
+    );
 }
 
 #[test]
@@ -885,11 +939,14 @@ fn an_unwritable_name_cache_does_not_hide_a_valid_inventory() {
             .join(format!("observed-hosts-v2-{}", b.id.writer())),
     )
     .unwrap();
-    let table = a.run(Operation::Overview).unwrap();
-    assert!(table.contains("blocked-example"), "{table}");
-    assert!(table.contains("complete"), "{table}");
-    let files = a.run(Operation::Files(Some(b.pin()))).unwrap();
-    assert!(files.contains(".batch"), "{files}");
+    let peer = a.peer(Operation::Devices);
+    assert_eq!(peer.host, "blocked-example");
+    assert_eq!(peer.status, Status::Complete);
+    assert!(
+        !a.files(Operation::Files(Some(b.pin())))[0]
+            .batches
+            .is_empty()
+    );
 }
 
 #[test]
@@ -903,10 +960,18 @@ fn a_damaged_local_batch_is_reported_instead_of_complete() {
     b.run(Operation::Sync).unwrap();
     a.record_at("mine", "local-example", 10);
     a.run(Operation::Sync).unwrap();
-    let healthy = a.run(Operation::Overview).unwrap();
-    assert!(healthy.contains("complete"), "{healthy}");
+    let healthy = a.rows(Operation::Devices);
+    let local = healthy
+        .iter()
+        .find(|row| row.location == Location::Local)
+        .expect("a local row");
+    assert_eq!(local.status, Status::Complete);
     // The local row keeps the operating system hostname, never a recorded one.
-    assert!(!healthy.contains("local-example"), "{healthy}");
+    assert!(
+        !healthy
+            .iter()
+            .any(|row| row.host == "local-example" || row.names.contains_key("local-example"))
+    );
     let path = fs::read_dir(&a.dir)
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -915,10 +980,17 @@ fn a_damaged_local_batch_is_reported_instead_of_complete() {
     let mut bytes = fs::read(&path).unwrap();
     bytes.push(0);
     fs::write(&path, bytes).unwrap();
-    let table = a.run(Operation::Overview).unwrap();
-    assert!(table.contains("unauthenticated"), "{table}");
-    let files = a.run(Operation::Files(None)).unwrap();
-    assert!(files.contains(".batch  unauthenticated"), "{files}");
+    assert!(
+        a.rows(Operation::Devices)
+            .iter()
+            .any(|row| row.status == Status::Unauthenticated)
+    );
+    assert!(a.files(Operation::Files(None)).iter().any(|device| {
+        device
+            .batches
+            .iter()
+            .any(|batch| batch.state == BatchState::Unauthenticated)
+    }));
 }
 
 #[test]
@@ -936,11 +1008,15 @@ fn a_revoked_installation_drops_its_own_derived_names() {
         .path()
         .join("b")
         .join(format!("observed-hosts-v2-{}", b.id.writer()));
-    b.run(Operation::Overview).unwrap();
+    b.rows(Operation::Devices);
     assert!(cache.exists());
     a.run(Operation::Revoke(b.pin())).unwrap();
     // A failed sync records the removal before it reports the revocation.
     assert!(b.run(Operation::Sync).is_err());
-    assert!(b.run(Operation::Overview).unwrap().contains("revoked"));
+    assert!(
+        b.rows(Operation::Devices)
+            .iter()
+            .any(|row| row.status == Status::Revoked)
+    );
     assert!(!cache.exists());
 }

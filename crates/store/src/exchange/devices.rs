@@ -2,7 +2,6 @@ use super::{
     BAD, Batch, Checkpoint, Error, Group, Public, Result, Roster, Session, Signed, check_pin,
     decode, digest, read, unpack,
 };
-use std::fmt::Write;
 
 use super::{Deserialize, Serialize, checkpoint::Inventory, encode, fs, open, seal};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -16,7 +15,6 @@ use std::time::UNIX_EPOCH;
 const PROBES: usize = 4;
 const DEVICE_BYTES: u64 = super::MAX_OBJECT;
 const INSPECTION_BYTES: u64 = 2 * super::MAX_OBJECT;
-const HOST_WIDTH: usize = 18;
 
 /// Read allowances for one command, spent once across every device it lists.
 struct Allowance {
@@ -65,16 +63,27 @@ impl Observations {
     }
 }
 
-struct Snapshot {
-    inventory: Inventory,
-    missing: HashSet<String>,
-    unauthenticated: HashSet<String>,
+/// Where a listed device sits relative to this installation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Location {
+    Local,
+    Peer,
+}
+
+/// A device's standing in the group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Local,
+    Pending,
+    Revoked,
+    Owner,
+    Member,
 }
 
 /// Why a device row cannot be shown as complete. Kept typed so a wording change
 /// in the exchange layer cannot silently degrade a status.
-#[derive(Clone, Copy)]
-enum Status {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
     LocalOnly,
     Pending,
     Revoked,
@@ -89,23 +98,83 @@ enum Status {
     Unavailable,
 }
 
-impl Status {
-    const fn label(self) -> &'static str {
-        match self {
-            Self::LocalOnly => "local only",
-            Self::Pending => "pending",
-            Self::Revoked => "revoked",
-            Self::NoCheckpoint => "no checkpoint",
-            Self::Complete => "complete",
-            Self::Incomplete => "incomplete",
-            Self::Unauthenticated => "unauthenticated",
-            Self::OlderRoster => "older roster",
-            Self::CheckpointMissing => "checkpoint missing",
-            Self::CheckpointRollback => "checkpoint rollback or conflict",
-            Self::Busy => "busy, retry",
-            Self::Unavailable => "inventory unavailable",
-        }
-    }
+/// Why a listed batch file is not usable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatchState {
+    Present,
+    Missing,
+    Unauthenticated,
+}
+
+/// One device as this installation understands it.
+///
+/// Authorisation and redaction already ran, so the role, the exclusion flag and
+/// the sanitised hostname are final and a renderer only decides how to present
+/// them.
+#[derive(Clone, Debug)]
+pub struct DeviceRow {
+    pub location: Location,
+    pub fingerprint: String,
+    pub writer: String,
+    pub role: Role,
+    /// The newest observed hostname, or `-` when none can be vouched for.
+    pub host: String,
+    /// Every observed hostname with the newest execution time that carried it.
+    pub names: BTreeMap<String, i64>,
+    pub batches: Option<usize>,
+    pub missing: Option<usize>,
+    pub status: Status,
+    pub alias: Option<String>,
+    pub excluded: bool,
+}
+
+/// The signed checkpoint behind a device row.
+#[derive(Clone, Debug)]
+pub struct CheckpointDetail {
+    pub sequence: u64,
+    pub issued: u64,
+    pub batches: usize,
+    pub missing: usize,
+    pub older_membership: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct DeviceDetail {
+    pub row: DeviceRow,
+    pub checkpoint: Option<CheckpointDetail>,
+}
+
+#[derive(Clone, Debug)]
+pub struct BatchFile {
+    pub name: String,
+    pub state: BatchState,
+}
+
+/// The exchange files one device published, as this installation sees them.
+#[derive(Clone, Debug)]
+pub struct DeviceFiles {
+    pub host: String,
+    pub fingerprint: String,
+    pub writer: String,
+    pub status: Status,
+    pub checkpoint: Option<String>,
+    pub batches: Vec<BatchFile>,
+}
+
+/// Local publication state alongside the devices it covers.
+#[derive(Clone, Debug)]
+pub struct Progress {
+    pub role: Role,
+    pub automatic: Option<bool>,
+    pub pending_bytes: Option<u64>,
+    pub last_sync: Option<u64>,
+    pub devices: Vec<DeviceRow>,
+}
+
+struct Snapshot {
+    inventory: Inventory,
+    missing: HashSet<String>,
+    unauthenticated: HashSet<String>,
 }
 
 struct Details {
@@ -113,20 +182,6 @@ struct Details {
     names: BTreeMap<String, i64>,
     snapshot: Option<Snapshot>,
     status: Status,
-}
-
-impl Details {
-    fn counts(&self) -> (String, String) {
-        self.snapshot.as_ref().map_or_else(
-            || ("-".into(), "-".into()),
-            |s| {
-                (
-                    s.inventory.objects.len().to_string(),
-                    s.missing.len().to_string(),
-                )
-            },
-        )
-    }
 }
 
 fn label(host: &str) -> String {
@@ -140,12 +195,6 @@ fn label(host: &str) -> String {
     } else {
         "-".into()
     }
-}
-
-fn clip(host: &str, width: usize) -> &str {
-    host.char_indices()
-        .nth(width)
-        .map_or(host, |(at, _)| &host[..at])
 }
 
 /// A cheap change marker for an exchange object. Modification time when the
@@ -166,20 +215,32 @@ pub(super) fn cache_key(p: &Public) -> String {
 }
 
 impl Session<'_> {
-    pub(super) fn progress(&self, group: Option<&Group>) -> Result<String> {
+    pub(super) fn progress(&self, group: Option<&Group>) -> Result<Progress> {
         let Some(g) = group else {
-            return Ok("local only".into());
+            return Ok(Progress {
+                role: Role::Local,
+                automatic: None,
+                pending_bytes: None,
+                last_sync: None,
+                devices: Vec::new(),
+            });
         };
         let role = Self::role(group, &self.device.public);
-        let status = if matches!(role, "pending" | "revoked") {
-            role.into()
+        let publishing = !matches!(role, Role::Pending | Role::Revoked);
+        let pending_bytes = if publishing {
+            Some(self.store.end(self.key)?.checked_sub(g.offset).ok_or(BAD)?)
         } else {
-            let pending = self.store.end(self.key)?.checked_sub(g.offset).ok_or(BAD)?;
-            super::admin::progress(g.automatic, g.last_sync, pending)
+            None
         };
-        let overview = self.overview(group, true)?;
+        let devices = self.rows(group)?;
         self.store.validate(self.id)?;
-        Ok(format!("{status}\n{overview}"))
+        Ok(Progress {
+            role,
+            automatic: publishing.then_some(g.automatic),
+            pending_bytes,
+            last_sync: if publishing { g.last_sync } else { None },
+            devices,
+        })
     }
     pub(super) fn pairing(&self, group: Option<&Group>) -> Result<String> {
         let pin = self.device.public.fingerprint()?;
@@ -460,51 +521,49 @@ impl Session<'_> {
         }
     }
 
-    pub(super) fn overview(&self, g: Option<&Group>, table: bool) -> Result<String> {
+    fn row(
+        &self,
+        g: Option<&Group>,
+        p: &Public,
+        d: Details,
+        names: &super::HashMap<String, String>,
+        excluded: &HashSet<String>,
+    ) -> Result<DeviceRow> {
+        let Details {
+            host,
+            names: observed,
+            snapshot,
+            status,
+        } = d;
+        Ok(DeviceRow {
+            location: if p == &self.device.public {
+                Location::Local
+            } else {
+                Location::Peer
+            },
+            fingerprint: p.fingerprint()?,
+            writer: p.writer.clone(),
+            role: Self::role(g, p),
+            host,
+            names: observed,
+            batches: snapshot.as_ref().map(|s| s.inventory.objects.len()),
+            missing: snapshot.as_ref().map(|s| s.missing.len()),
+            status,
+            alias: names.get(&p.writer).cloned(),
+            excluded: excluded.contains(&p.writer),
+        })
+    }
+
+    pub(super) fn rows(&self, g: Option<&Group>) -> Result<Vec<DeviceRow>> {
         let names = self.store.names(self.key)?;
         let excluded = self.excluded()?;
-        let mut lines = Vec::new();
-        if table {
-            lines.push(format!(
-                "{:<5} {:<18} {:<8} {:<12} {:>7} {:>7}  STATUS",
-                "", "HOSTNAME", "ROLE", "ID", "BATCHES", "MISSING"
-            ));
-        }
         let mut allowance = Allowance::new();
+        let mut rows = Vec::new();
         for p in self.devices(g) {
-            let role = Self::role(g, p);
             let details = self.details(g, p, &mut allowance);
-            let (batches, missing) = details.counts();
-            let Details { host, status, .. } = details;
-            if table {
-                let location = if p == &self.device.public {
-                    "Local"
-                } else {
-                    "Peer"
-                };
-                let alias = names
-                    .get(&p.writer)
-                    .map_or(String::new(), |n| format!("  alias={n}"));
-                let hidden = if excluded.contains(&p.writer) {
-                    "  excluded"
-                } else {
-                    ""
-                };
-                lines.push(format!(
-                    "{location:<5} {:<18} {role:<8} {:.12} {batches:>7} {missing:>7}  {}{alias}{hidden}",
-                    clip(&host, HOST_WIDTH),
-                    p.fingerprint()?,
-                    status.label()
-                ));
-            } else {
-                lines.push(format!(
-                    "{}  host={host}  batches={batches}  missing={missing}  {}",
-                    self.describe(g, p, &names, &excluded)?,
-                    status.label()
-                ));
-            }
+            rows.push(self.row(g, p, details, &names, &excluded)?);
         }
-        Ok(lines.join("\n"))
+        Ok(rows)
     }
 
     // Keep membership and visibility changes independent of peer-supplied names.
@@ -534,69 +593,71 @@ impl Session<'_> {
         }
     }
 
-    pub(super) fn info(&self, g: Option<&Group>, selector: Option<&str>) -> Result<String> {
+    pub(super) fn detail(&self, g: Option<&Group>, selector: Option<&str>) -> Result<DeviceDetail> {
         let mut allowance = Allowance::new();
         let (p, d) = self.lookup(g, selector, &mut allowance)?;
-        let line = self.describe(g, p, &self.store.names(self.key)?, &self.excluded()?)?;
-        let status = if let Some(s) = &d.snapshot {
-            let inv = &s.inventory;
-            let audience = if g.is_some_and(|g| inv.revision < g.roster.revision()) {
-                "  older membership"
-            } else {
-                ""
-            };
-            format!(
-                "checkpoint {}  issued {}  {} batches  {} missing{audience}",
-                inv.sequence,
-                inv.issued,
-                inv.objects.len(),
-                s.missing.len()
-            )
-        } else {
-            d.status.label().to_owned()
-        };
-        Ok(format!(
-            "{line}\nHostname {}\nWriter   {}\nSync     {status}",
-            d.host, p.writer
-        ))
+        let checkpoint = d.snapshot.as_ref().map(|s| CheckpointDetail {
+            sequence: s.inventory.sequence,
+            issued: s.inventory.issued,
+            batches: s.inventory.objects.len(),
+            missing: s.missing.len(),
+            older_membership: g.is_some_and(|g| s.inventory.revision < g.roster.revision()),
+        });
+        let names = self.store.names(self.key)?;
+        let excluded = self.excluded()?;
+        Ok(DeviceDetail {
+            row: self.row(g, p, d, &names, &excluded)?,
+            checkpoint,
+        })
     }
 
-    pub(super) fn files(&self, g: &Group, selector: Option<&str>) -> Result<String> {
-        let mut out = String::new();
+    pub(super) fn files(&self, g: &Group, selector: Option<&str>) -> Result<Vec<DeviceFiles>> {
         let mut allowance = Allowance::new();
         if selector.is_some() {
             let (p, d) = self.lookup(Some(g), selector, &mut allowance)?;
-            write_files(&mut out, &g.roster, p, d)?;
-        } else {
-            for p in self.devices(Some(g)) {
-                write_files(
-                    &mut out,
-                    &g.roster,
-                    p,
-                    self.details(Some(g), p, &mut allowance),
-                )?;
-            }
+            return Ok(vec![Self::device_files(&g.roster, p, d)?]);
         }
-        Ok(out.trim_end().to_owned())
+        let mut out = Vec::new();
+        for p in self.devices(Some(g)) {
+            let details = self.details(Some(g), p, &mut allowance);
+            out.push(Self::device_files(&g.roster, p, details)?);
+        }
+        Ok(out)
     }
-}
 
-fn write_files(out: &mut String, r: &Roster, p: &Public, d: Details) -> Result<()> {
-    writeln!(out, "{}  {}  writer {}", d.host, p.fingerprint()?, p.writer).map_err(|_| BAD)?;
-    let Some(s) = d.snapshot else {
-        writeln!(out, "  {}", d.status.label()).map_err(|_| BAD)?;
-        return Ok(());
-    };
-    writeln!(out, "  {}-{}.checkpoint", r.owner, p.writer).map_err(|_| BAD)?;
-    for hash in s.inventory.objects {
-        let state = if s.missing.contains(&hash) {
-            "  missing"
-        } else if s.unauthenticated.contains(&hash) {
-            "  unauthenticated"
-        } else {
-            ""
-        };
-        writeln!(out, "  {}-{hash}.batch{state}", r.owner).map_err(|_| BAD)?;
+    fn device_files(r: &Roster, p: &Public, d: Details) -> Result<DeviceFiles> {
+        let Details {
+            host,
+            snapshot,
+            status,
+            ..
+        } = d;
+        let checkpoint = snapshot
+            .as_ref()
+            .map(|_| format!("{}-{}.checkpoint", r.owner, p.writer));
+        let batches = snapshot.as_ref().map_or_else(Vec::new, |s| {
+            s.inventory
+                .objects
+                .iter()
+                .map(|hash| BatchFile {
+                    name: format!("{}-{hash}.batch", r.owner),
+                    state: if s.missing.contains(hash) {
+                        BatchState::Missing
+                    } else if s.unauthenticated.contains(hash) {
+                        BatchState::Unauthenticated
+                    } else {
+                        BatchState::Present
+                    },
+                })
+                .collect()
+        });
+        Ok(DeviceFiles {
+            host,
+            fingerprint: p.fingerprint()?,
+            writer: p.writer.clone(),
+            status,
+            checkpoint,
+            batches,
+        })
     }
-    Ok(())
 }
