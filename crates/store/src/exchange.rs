@@ -5,7 +5,7 @@ mod admin;
 mod checkpoint;
 mod compact;
 mod devices;
-pub use admin::Summary;
+pub use admin::{Summary, SyncState};
 pub use devices::{
     BatchFile, BatchState, CheckpointDetail, DeviceDetail, DeviceFiles, DeviceRow, Location,
     Progress, Role, Status,

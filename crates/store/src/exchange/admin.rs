@@ -20,29 +20,26 @@ pub struct Summary {
     pending_bytes: u64,
     last_sync: Option<u64>,
 }
+/// Local publication state without any phrasing, so a renderer owns the words.
+#[derive(Clone, Copy, Debug)]
+pub struct SyncState {
+    pub members: usize,
+    pub membership: &'static str,
+    pub automatic: bool,
+    pub pending_bytes: u64,
+    pub last_sync: Option<u64>,
+}
 impl Summary {
     #[must_use]
-    pub fn sharing(&self) -> String {
-        if self.members == 0 {
-            return self.membership.into();
+    pub const fn sync(&self) -> SyncState {
+        SyncState {
+            members: self.members,
+            membership: self.membership,
+            automatic: self.automatic,
+            pending_bytes: self.pending_bytes,
+            last_sync: self.last_sync,
         }
-        format!("{}  {} active", self.membership, self.members)
     }
-    #[must_use]
-    pub fn progress(&self) -> String {
-        if self.members == 0 || matches!(self.membership, "pending" | "revoked") {
-            return self.membership.into();
-        }
-        progress(self.automatic, self.last_sync, self.pending_bytes)
-    }
-}
-pub(super) fn progress(automatic: bool, last_sync: Option<u64>, pending_bytes: u64) -> String {
-    let mode = if automatic { "automatic" } else { "manual" };
-    let last = last_sync.map_or_else(
-        || "never".into(),
-        |t| format!("{}s ago", now().unwrap_or(t).saturating_sub(t)),
-    );
-    format!("{mode}  {pending_bytes} bytes pending  last sync {last}")
 }
 impl Group {
     pub(super) fn due(&self) -> Result<bool> {

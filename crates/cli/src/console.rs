@@ -265,8 +265,9 @@ pub fn status(store: Option<&Store>, verbose: bool, json: bool) -> Result<()> {
                     "History",
                     format!("{} captured, {} imported", state.executions, state.imported),
                 ));
-                rows.push(Field::new("Sharing", state.sharing()));
-                rows.push(Field::new("Sync", state.progress()));
+                let sync = state.sync();
+                rows.push(Field::new("Sharing", crate::sharing::sharing_line(&sync)));
+                rows.push(Field::new("Sync", crate::sharing::sync_line(&sync)));
                 let recovery = if state.recovery {
                     "configured"
                 } else {

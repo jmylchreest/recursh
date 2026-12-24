@@ -10,7 +10,7 @@
 ### Changed
 
 - Keep Auto motion still over SSH. F2 shows how Auto resolves in the current Rich picker and supports Tab and Shift-Tab between settings groups.
-- Render device and file listings from typed records, so column widths, the line format and the machine format live in the CLI rather than the store. `devices`, `devices create` and `devices approve` now follow the same terminal rule: a table on a terminal, a line when piped.
+- Render device and file listings from typed records, so column widths, the line format and the machine format live in the CLI rather than the store. `devices`, `devices create`, `devices approve`, `sync --status`, `sync --auto` and `sync --manual` now follow the same terminal rule: a table on a terminal, a line when piped.
 - Report the backlog and device table from `sync --auto` and `sync --manual`, as `sync --status` already does.
 - Bound a device inspection to four batches and 32 MiB per device, 64 MiB across the peers in one command, and report `busy, retry` instead of waiting for an in-flight import. This device's own verification probes use a separate allowance so they never delay a peer's names.
 - Show an observed hostname only while that device's signed checkpoint can be read.

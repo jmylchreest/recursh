@@ -2,7 +2,7 @@ use anyhow::{Result, ensure};
 use clap::Subcommand;
 use recursh_store::exchange::{
     BatchState, DeviceDetail, DeviceFiles, DeviceRow, Location, Operation, Output, Progress, Role,
-    Status,
+    Status, SyncState,
 };
 use std::{
     io::{self, IsTerminal, Write},
@@ -225,28 +225,52 @@ fn files(list: &[DeviceFiles]) -> String {
     lines.join("\n")
 }
 
-fn progress(p: &Progress) -> String {
+/// The one place this sentence is built, for `sync` and for `status`.
+pub fn backlog(automatic: bool, last_sync: Option<u64>, pending_bytes: u64) -> String {
+    let mode = if automatic { "automatic" } else { "manual" };
+    let last = last_sync.map_or_else(
+        || "never".to_owned(),
+        |at| {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(at, |since| since.as_secs());
+            format!("{}s ago", now.saturating_sub(at))
+        },
+    );
+    format!("{mode}  {pending_bytes} bytes pending  last sync {last}")
+}
+
+pub fn sharing_line(state: &SyncState) -> String {
+    if state.members == 0 {
+        return state.membership.to_owned();
+    }
+    format!("{}  {} active", state.membership, state.members)
+}
+
+pub fn sync_line(state: &SyncState) -> String {
+    if state.members == 0 || matches!(state.membership, "pending" | "revoked") {
+        return state.membership.to_owned();
+    }
+    backlog(state.automatic, state.last_sync, state.pending_bytes)
+}
+
+fn devices(rows: &[DeviceRow], format: Format) -> String {
+    match format {
+        Format::Table => table(rows),
+        _ => lines(rows),
+    }
+}
+
+fn progress(p: &Progress, format: Format) -> String {
     let status = match (p.automatic, p.pending_bytes) {
-        (Some(automatic), Some(pending)) => {
-            let mode = if automatic { "automatic" } else { "manual" };
-            let last = p.last_sync.map_or_else(
-                || "never".to_owned(),
-                |at| {
-                    let now = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map_or(at, |since| since.as_secs());
-                    format!("{}s ago", now.saturating_sub(at))
-                },
-            );
-            format!("{mode}  {pending} bytes pending  last sync {last}")
-        }
+        (Some(automatic), Some(pending)) => backlog(automatic, p.last_sync, pending),
         _ if p.role == Role::Local => "local only".to_owned(),
         _ => role_label(p.role).to_owned(),
     };
     if p.devices.is_empty() {
         status
     } else {
-        format!("{status}\n{}", table(&p.devices))
+        format!("{status}\n{}", devices(&p.devices, format))
     }
 }
 
@@ -327,13 +351,10 @@ pub fn render(output: &Output, format: Format) -> Result<String> {
     }
     Ok(match output {
         Output::Text(text) => text.clone(),
-        Output::Devices(rows) => match format {
-            Format::Table => table(rows),
-            _ => lines(rows),
-        },
+        Output::Devices(rows) => devices(rows, format),
         Output::Detail(d) => detail(d),
         Output::Files(list) => files(list),
-        Output::Progress(p) => progress(p),
+        Output::Progress(p) => progress(p, format),
     })
 }
 
@@ -455,6 +476,51 @@ mod tests {
         assert!(!table.contains(&host));
         let line = render(&Output::Devices(rows), Format::Lines).unwrap();
         assert!(line.contains(&format!("host={host}")));
+    }
+
+    #[test]
+    fn progress_follows_the_requested_listing_format() {
+        let p = Progress {
+            role: Role::Owner,
+            automatic: Some(true),
+            pending_bytes: Some(12),
+            last_sync: None,
+            devices: vec![row(Location::Peer, "workstation", Status::Complete)],
+        };
+        let table = render(&Output::Progress(p.clone()), Format::Table).unwrap();
+        let lines = render(&Output::Progress(p), Format::Lines).unwrap();
+        assert!(table.lines().next().unwrap().contains("12 bytes pending"));
+        assert!(table.lines().nth(1).unwrap().contains("HOSTNAME"));
+        assert!(
+            table
+                .lines()
+                .nth(2)
+                .unwrap()
+                .starts_with("Peer  workstation")
+        );
+        assert!(lines.lines().next().unwrap().contains("12 bytes pending"));
+        assert!(lines.lines().nth(1).unwrap().contains("host=workstation"));
+    }
+
+    #[test]
+    fn one_formatter_builds_the_backlog_sentence() {
+        let state = SyncState {
+            members: 2,
+            membership: "owner",
+            automatic: true,
+            pending_bytes: 7,
+            last_sync: None,
+        };
+        assert_eq!(
+            sync_line(&state),
+            "automatic  7 bytes pending  last sync never"
+        );
+        assert_eq!(sharing_line(&state), "owner  2 active");
+        let pending = SyncState {
+            membership: "pending",
+            ..state
+        };
+        assert_eq!(sync_line(&pending), "pending");
     }
 
     #[test]
