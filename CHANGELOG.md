@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.0.6] - 2026-12-25
+
 ### Changed
 
 - Report the commit in `recursh --version` as build metadata when built from a git checkout, and mark a modified tree. A build without git reports the plain version.
