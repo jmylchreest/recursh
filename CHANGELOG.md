@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Report the commit in `recursh --version` as build metadata when built from a git checkout, and mark a modified tree. A build without git reports the plain version.
+
 ## [0.0.5] - 2026-12-24
 
 ### Added
