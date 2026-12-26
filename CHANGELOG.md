@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.0.8](https://github.com/jmylchreest/recursh/compare/v0.0.7...v0.0.8) - 2026-12-26
+
+### Added
+
+- *(store)* prototype block directory with Bloom summaries for on-demand reads ([#48](https://github.com/jmylchreest/recursh/pull/48))
+
+### Fixed
+
+- *(core)* allow leading whitespace and narrow user flag screening ([#46](https://github.com/jmylchreest/recursh/pull/46))
+
 ## [0.0.7] - 2026-12-26
 
 ### Changed
