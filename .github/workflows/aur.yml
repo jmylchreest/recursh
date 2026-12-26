@@ -1,0 +1,24 @@
+name: Arch packages
+on:
+  pull_request:
+    paths:
+      - 'contrib/aur/**'
+      - '.github/workflows/**'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing stable release tag
+        required: true
+        type: string
+
+permissions:
+  contents: read
+jobs:
+  preview:
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch')
+    permissions:
+      contents: read
+    uses: jmylchreest/gha/.github/workflows/aur.yml@d94c78e59088474081882a40273000530b35b246
+    with:
+      packages: recursh-bin recursh-git
+      tag: ${{ inputs.tag || 'v0.0.6' }}
