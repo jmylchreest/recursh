@@ -22,4 +22,4 @@ jobs:
         run: |
           release-plz release-pr
         env:
-          GIT_TOKEN: ${{ github.token }}
+          GIT_TOKEN: ${{ secrets.RELEASE_PLZ_TOKEN }}
