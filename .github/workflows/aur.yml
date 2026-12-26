@@ -9,6 +9,9 @@ on:
     paths:
       - 'contrib/aur/**'
       - '.github/workflows/**'
+  push:
+    branches: [main]
+    paths: ['contrib/aur/**', '.github/workflows/aur.yml', 'LICENSE']
   workflow_dispatch:
     inputs:
       validate:
@@ -54,10 +57,21 @@ jobs:
       environment: aur
 
   preview:
-    if: ${{ !inputs.release-tag }}
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.release-tag)
     uses: jmylchreest/gha/.github/workflows/aur.yml@5e48ba12bfd26401db53cb1abd49aca7ebccc515 # v1.1.0
     with:
       validate: ${{ inputs.validate || 'metadata' }}
       packages: *packages
       config: *recipes
       tag: ${{ inputs.tag }}
+
+  vcs:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    uses: jmylchreest/gha/.github/workflows/aur.yml@5e48ba12bfd26401db53cb1abd49aca7ebccc515 # v1.1.0
+    with:
+      packages: recursh-git
+      config: *recipes
+      publish: true
+      environment: aur
