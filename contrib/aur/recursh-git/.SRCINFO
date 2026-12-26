@@ -1,5 +1,5 @@
 pkgbase = recursh-git
-	pkgdesc = Local encrypted shell history with Indicis search (Git main)
+	pkgdesc = Encrypted local shell history with Indicis search
 	pkgver = 0.0.6
 	pkgrel = 1
 	url = https://github.com/jmylchreest/recursh

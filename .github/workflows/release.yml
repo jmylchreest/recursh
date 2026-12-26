@@ -37,9 +37,14 @@ jobs:
             mv "$checksum.clean" "$checksum"
             shasum -a 256 -c "$checksum"
           )
-      - name: Pin the Arch binary recipe to this build
+      - uses: jmylchreest/gha-aur@42fbca0feae50fa1381fa52e6acbbaa1b5684673
+        with:
+          mode: attachments
+          assets: target/distrib
+          tag: ${{ github.ref_name }}
+      - name: Check the generated release attachment
         run: |
-          bash contrib/aur/render-bin.sh "$GITHUB_REF_NAME" target/distrib/recursh-cli-x86_64-unknown-linux-gnu.tar.xz > target/distrib/recursh-bin.PKGBUILD
+          cp aur-ready/recursh-bin/PKGBUILD target/distrib/recursh-bin.PKGBUILD
           bash -n target/distrib/recursh-bin.PKGBUILD
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -130,8 +135,8 @@ jobs:
   aur:
     needs: publish
     permissions:
-      contents: read
-    uses: jmylchreest/gha/.github/workflows/aur.yml@d0b073dd993b21674dfc673e76d98ed2131a96d9
+      contents: write
+    uses: jmylchreest/gha/.github/workflows/aur.yml@6a37f7851f5db405b9619c22e28ffa700ea405b0
     with:
       packages: recursh-bin recursh-git
       tag: ${{ github.ref_name }}

@@ -1,0 +1,11 @@
+[packages.recursh-bin]
+description = "Encrypted local shell history with Indicis search"
+license = "MIT"
+depends = ["glibc", "libgcc"]
+optdepends = ["zsh: interactive history integration", "keyutils: passphrase session cache", "org.freedesktop.secrets: automatic key storage"]
+provides = ["recursh={version}"]
+conflicts = ["recursh", "recursh-git"]
+options = ["!strip", "!debug"]
+archive = "recursh-cli-{arch}-unknown-linux-gnu.tar.xz"
+root = "recursh-cli-{arch}-unknown-linux-gnu"
+doc-name = "recursh"
