@@ -11,6 +11,11 @@ on:
       - '.github/workflows/**'
   workflow_dispatch:
     inputs:
+      validate:
+        description: Validation depth for non-publishing previews
+        type: choice
+        options: [metadata, build, full]
+        default: metadata
       tag:
         description: Optional stable tag to preview (defaults to the latest release)
         required: false
@@ -50,8 +55,9 @@ jobs:
 
   preview:
     if: ${{ !inputs.release-tag }}
-    uses: jmylchreest/gha/.github/workflows/aur.yml@b84b86cc2fabed53a24692d7ef4dc52edb685221 # v1.0.0
+    uses: jmylchreest/gha/.github/workflows/aur.yml@3802e03d85f7f8e8f93054e6a874e3ac1db6abc6
     with:
+      validate: ${{ inputs.validate || 'metadata' }}
       packages: *packages
       config: *recipes
       tag: ${{ inputs.tag }}
