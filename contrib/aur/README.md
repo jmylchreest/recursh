@@ -26,11 +26,21 @@ stable release. Run **Arch packages** manually to choose another release.
 ```sh
 gh workflow run aur.yml
 gh workflow run aur.yml -f tag=v0.0.6
+gh workflow run aur.yml -f validate=full
 ```
 
 Download the `aur-ready-<tag>` workflow artifact to inspect both PKGBUILDs
-and their .SRCINFO files. Previews have read-only access. They validate
-the binary archive and probe the Git version without compiling Recursh.
+and their .SRCINFO files. Previews have read-only access. The default
+`metadata` check validates the binary archive and probes the Git version.
+Choose `build` to compile and run package checks or `full` to also test
+installation, variant switching and removal on supported architectures.
+
+### Publish a Git recipe change
+
+Changes to `contrib/aur/**`, `.github/workflows/aur.yml` or `LICENSE` on
+`main` run the `vcs` job. It reuses `&recipes` and publishes only
+`recursh-git` through the protected `aur` environment. The publisher
+skips unchanged recipes and changes limited to the seed version.
 
 ### Publish a release
 
