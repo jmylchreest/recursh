@@ -12,19 +12,20 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing stable release tag
-        required: true
+        description: Optional stable tag to preview (defaults to the latest release)
+        required: false
         type: string
 
 permissions:
   contents: read
 jobs:
-  preview:
-    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch')
+  stable:
+    if: inputs.release-tag != ''
     permissions:
-      contents: read
-    uses: jmylchreest/gha/.github/workflows/aur.yml@c4db25e7d1b6245f9a979c297c0d65d3635f8a6c
+      contents: write
+    uses: jmylchreest/gha/.github/workflows/aur.yml@938915e822b5e9bbab9c30240e6ceefcc7c631eb
     with:
+      packages: &packages recursh-bin recursh-git
       config: &recipes |
         defaults:
           description: Encrypted shell history with interactive search and optional sharing across devices
@@ -46,16 +47,14 @@ jobs:
             build-system: cargo
             seed: 0.0.6
             architectures: [x86_64, aarch64]
-      packages: recursh-bin recursh-git
-      tag: ${{ inputs.tag || 'v0.0.6' }}
-  stable:
-    if: inputs.release-tag != ''
-    permissions:
-      contents: write
-    uses: jmylchreest/gha/.github/workflows/aur.yml@c4db25e7d1b6245f9a979c297c0d65d3635f8a6c
-    with:
-      config: *recipes
-      packages: recursh-bin recursh-git
       tag: ${{ inputs.release-tag }}
       publish: true
       environment: aur
+
+  preview:
+    if: ${{ !inputs.release-tag }}
+    uses: jmylchreest/gha/.github/workflows/aur.yml@938915e822b5e9bbab9c30240e6ceefcc7c631eb
+    with:
+      packages: *packages
+      config: *recipes
+      tag: ${{ inputs.tag }}
