@@ -131,9 +131,9 @@ jobs:
     needs: publish
     permissions:
       contents: read
-    uses: jmylchreest/gha/.github/workflows/aur.yml@d94c78e59088474081882a40273000530b35b246
+    uses: jmylchreest/gha/.github/workflows/aur.yml@8c3d6d96159571574e00ea6d42419148c3642f27
     with:
-      packages: recursh-bin
+      packages: recursh-bin recursh-git
       tag: ${{ github.ref_name }}
       publish: true
       environment: aur
