@@ -18,7 +18,7 @@ jobs:
     if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch')
     permissions:
       contents: read
-    uses: jmylchreest/gha/.github/workflows/aur.yml@8c3d6d96159571574e00ea6d42419148c3642f27
+    uses: jmylchreest/gha/.github/workflows/aur.yml@d0b073dd993b21674dfc673e76d98ed2131a96d9
     with:
       packages: recursh-bin recursh-git
       tag: ${{ inputs.tag || 'v0.0.6' }}
