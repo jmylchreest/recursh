@@ -201,7 +201,7 @@ Terminals without true colour use the terminal theme with underlined matches, bo
 
 The hook records the command, directory, host, shell, session, time, duration and exit status. It sends up to 128 KiB of UTF-8 over a pipe. It skips output and environment dumps.
 
-Start a command with a space or [pause recording](../README.md#search-from-the-command-line). The built-in filter rejects some credential patterns. See [security limits](security.md) before using real history.
+Nonblank commands with leading whitespace are recorded and imported by default unless your shell excludes them (for example `HIST_IGNORE_SPACE` in Zsh or `HISTCONTROL=ignorespace` in Bash). To keep a command out of Recursh directly, [pause recording](../README.md#search-from-the-command-line) with `RECURSH_PRIVATE`. Whitespace-only commands are excluded. The built-in filter rejects some credential patterns. See [security limits](security.md) before using real history.
 
 Capture never prompts for credentials. A command that never returns to a prompt can be lost. In Zsh, Bash and Fish, check `RECURSH_SKIPPED` for rejected or failed submissions. The last skipped hook status is in `RECURSH_LAST_SKIP`. Code 75 means writer contention, 77 means privacy screening and 124 means the one-second deadline elapsed. If it times out, check history before assuming the write failed.
 

@@ -50,9 +50,12 @@ struct Rules;
 impl Provider for Rules {
     fn scan(&self, input: Input<'_>) -> Outcome {
         static RULES: OnceLock<Regex> = OnceLock::new();
-        let rules = RULES.get_or_init(|| Regex::new(
-            r"(?i)(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|authorization|--pass|--user|-u)\s*['\x22]?(?:[=:]|\s)\s*\S|://[^/\s]+:[^/\s]+@|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|AKIA)[\w-]{12,}"
-        ).expect("valid built-in scanner rules"));
+        let rules = RULES.get_or_init(|| {
+            Regex::new(
+                r#"(?i)(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|authorization|--pass)\s*['"]?(?:[=:]|\s)\s*\S|(?:^|[\s;&|(])(?:--user(?:\s*=|\s+)|-u(?:\s*=|\s+)?)(?:'[^'\n:]+:[^'\n]*'|"[^"\n:]+:[^"\n]*"|[^'"\s:;&|]+:[^'"\s;&|]*)|://[^/\s]+:[^/\s]+@|-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|AKIA)[\w-]{12,}"#,
+            )
+            .expect("valid built-in scanner rules")
+        });
         match std::str::from_utf8(input.bytes) {
             Ok(s) if !rules.is_match(s) => Outcome::Clean,
             _ => Outcome::Ambiguous,
@@ -117,7 +120,7 @@ impl<'a> EventRef<'a> {
     /// # Errors
     /// Rejects private commands and any field that does not pass screening.
     pub fn screen(&self) -> Result<(), Error> {
-        if self.command.trim().is_empty() || self.command.starts_with(char::is_whitespace) {
+        if self.command.trim().is_empty() {
             return Err(Error::Private);
         }
         for (field, value) in [

@@ -31,7 +31,7 @@ function global:prompt {
     $promptText = & $global:RecurshOriginalPrompt
     $item = Get-History -Count 1
     if ($item -and $item.Id -ne $global:RecurshLast -and $global:RecurshCwd -and
-        !$global:RecurshPrivate -and !(Test-Path Env:RECURSH_PRIVATE) -and $item.CommandLine -notmatch '^\s') {
+        !$global:RecurshPrivate -and !(Test-Path Env:RECURSH_PRIVATE) -and $item.CommandLine.Trim()) {
         $start = ([DateTimeOffset]$item.StartExecutionTime).ToUnixTimeMilliseconds()*1000
         $end = ([DateTimeOffset]$item.EndExecutionTime).ToUnixTimeMilliseconds()*1000
         $fields = @($item.CommandLine, $global:RecurshCwd, '', [Environment]::MachineName, $env:RECURSH_SESSION,

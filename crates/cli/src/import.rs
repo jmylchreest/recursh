@@ -165,6 +165,7 @@ impl Options {
         };
         let mut seen = HashMap::new();
         let mut events = Vec::new();
+        let mut excluded = 0;
         let mut screened = 0;
         for row in rows(self.source, &text)? {
             let mut h = Sha256::new();
@@ -198,7 +199,9 @@ impl Options {
                     .map(|ns| ns / 1000),
                 exit: row.exit.unwrap_or(-1),
             };
-            if event.screen().is_err() {
+            if event.command.trim().is_empty() {
+                excluded += 1;
+            } else if event.screen().is_err() {
                 screened += 1;
             } else {
                 events.push(event);
@@ -208,7 +211,7 @@ impl Options {
         let n = store.import(id, key, events, self.dry_run)?;
         writeln!(
             io::stdout(),
-            "{} {n} local executions   {} duplicates   {screened} screened",
+            "{} {n} local executions   {} duplicates   {excluded} excluded   {screened} screened",
             if self.dry_run {
                 "Would import"
             } else {

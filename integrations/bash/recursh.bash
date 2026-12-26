@@ -9,7 +9,7 @@ _recursh_prompt() {
   line=$(builtin history 1)
   if [[ -n $_recursh_last && $line != "$_recursh_last" && ! -v RECURSH_PRIVATE && ! -v _recursh_private && $line =~ ^[[:space:]]*[0-9]+[[:space:]*][[:space:]](.*)$ ]]; then
     cmd=${BASH_REMATCH[1]}
-    if [[ -n $cmd && $cmd != [[:space:]]* ]]; then
+    if [[ $cmd == *[^[:space:]]* ]]; then
       builtin printf '%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s\0%s' \
         "$cmd" "$_recursh_pwd" "$_recursh_real" "$HOSTNAME" "$RECURSH_SESSION" \
         "$BASH_VERSION" "$BASH" "${_recursh_start//[.,]/}" "${now//[.,]/}" "$rc" |
