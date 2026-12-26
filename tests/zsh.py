@@ -125,7 +125,10 @@ def exercise(root):
         expect("READY> ")
         command("false")
         assert b"status=1" in command('echo status=$?')
+        command(" echo leading-space-allowed")
+        command("setopt histignorespace")
         command(" echo omitted")
+        command("unsetopt histignorespace")
         command("echo password=synthetic-canary")
         command("RECURSH_PRIVATE=1")
         command("echo private-canary")
@@ -138,6 +141,7 @@ def exercise(root):
         assert by_command["cd /"]["logical"] == os.getcwd()
         assert abs(by_command["cd /"]["start_us"] / 1e6 - time.time()) < 30
         assert "echo 'lineone\nlinetwo'" in by_command, events
+        assert " echo leading-space-allowed" in by_command, events
         assert not any("omitted" in s or "canary" in s for s in by_command)
         assert len(cli("search", "--success", "needle echo").splitlines()) == 1
         assert b"synthetic-needle" in cli("stats", "top")
