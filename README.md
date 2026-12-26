@@ -18,7 +18,7 @@ Install [recursh-git](https://aur.archlinux.org/packages/recursh-git) to build t
 paru -S recursh-git
 ```
 
-On x86-64, use `paru -S recursh-bin` for the [prebuilt release](https://aur.archlinux.org/packages/recursh-bin). See [Arch package details](contrib/aur/README.md).
+On x86-64, use `paru -S recursh-bin` for the [prebuilt release](https://aur.archlinux.org/packages/recursh-bin). Both PKGBUILDs are attached after release verification. See [Arch package configuration and previews](contrib/aur/README.md).
 
 ### Build from source
 
