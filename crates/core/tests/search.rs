@@ -63,15 +63,48 @@ fn filter_before_collapse_across_renames_duplicates_and_reordered_writers() {
 fn screen_before_persistence_and_escape_before_display() {
     let mut e = row("a", "1", 1, 0);
     e.screen().unwrap();
-    for input in [
-        " echo private",
-        "echo hi\nexport API_KEY=example",
-        "curl https://me:pass@host",
-        "echo '-----BEGIN PRIVATE KEY-----'",
-        "echo token=abc",
+    for eligible in [
+        " echo allowed",
+        "\techo allowed",
+        "git push -u origin main",
+        "systemctl --user status example.service",
+        "sort -u file.txt",
+        "diff -u a.txt b.txt",
+        "python -u script.py",
     ] {
-        e.command = input.into();
-        assert!(e.screen().is_err());
+        e.command = eligible.into();
+        e.screen().unwrap();
+    }
+    let creds = ["demo", "synthetic"].join(":");
+    let spaced_creds = ["demo user", "synthetic"].join(":");
+    for input in [
+        String::new(),
+        "   ".into(),
+        "\t\n".into(),
+        "echo hi\nexport API_KEY=example".into(),
+        "curl https://me:pass@host".into(),
+        "echo '-----BEGIN PRIVATE KEY-----'".into(),
+        "echo token=abc".into(),
+        "  echo token=abc".into(),
+        format!("curl --user {creds} https://example.invalid"),
+        format!("curl -u {creds} https://example.invalid"),
+        format!("curl --user={creds} https://example.invalid"),
+        format!("curl --user=\"{creds}\" https://example.invalid"),
+        format!("curl --user '{creds}' https://example.invalid"),
+        format!("curl -u '{creds}' https://example.invalid"),
+        format!("curl -u{creds} https://example.invalid"),
+        format!("curl --user \"{spaced_creds}\" https://example.invalid"),
+        format!("git push -u origin main && curl --user {creds} https://example.invalid"),
+        format!("systemctl --user status example.service; curl -u {creds} https://example.invalid"),
+        format!("echo ok|curl -u {creds} https://example.invalid"),
+        format!("  curl --user {creds} https://example.invalid"),
+    ] {
+        e.command = input;
+        assert!(
+            e.screen().is_err(),
+            "expected screening for {:?}",
+            e.command
+        );
     }
     e.command = "echo ok".into();
     e.logical = "/password=example".into();

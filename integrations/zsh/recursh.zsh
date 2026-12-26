@@ -14,7 +14,7 @@ typeset -gi RECURSH_SKIPPED=0
 _recursh_preexec() {
   emulate -L zsh
   _recursh_line=''
-  [[ -z ${RECURSH_PRIVATE+x} && -n $1 && $1 != [[:space:]]* ]] || return 0
+  [[ -z ${RECURSH_PRIVATE+x} && $1 == *[^[:space:]]* && ( ! -o histignorespace || $1 != [[:space:]]* ) ]] || return 0
   _recursh_line=$1
   typeset -gi _recursh_start=$(( EPOCHREALTIME * 1000000 ))
   _recursh_pwd=$PWD
