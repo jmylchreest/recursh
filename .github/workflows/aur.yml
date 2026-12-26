@@ -5,6 +5,13 @@ on:
       release-tag:
         type: string
         required: true
+    secrets:
+      AUR_SSH_KEY:
+        required: true
+      AUR_USERNAME:
+        required: true
+      AUR_EMAIL:
+        required: true
   pull_request:
     paths:
       - 'contrib/aur/**'
@@ -55,6 +62,11 @@ jobs:
       tag: ${{ inputs.release-tag }}
       publish: true
       environment: aur
+    # GitHub requires explicit forwarding even for environment-only secrets.
+    secrets: &aur_secrets
+      AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
+      AUR_USERNAME: ${{ secrets.AUR_USERNAME }}
+      AUR_EMAIL: ${{ secrets.AUR_EMAIL }}
 
   preview:
     if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.release-tag)
@@ -75,3 +87,4 @@ jobs:
       config: *recipes
       publish: true
       environment: aur
+    secrets: *aur_secrets
