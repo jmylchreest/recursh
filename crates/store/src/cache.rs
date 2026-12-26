@@ -16,6 +16,7 @@ fn load(cache: &Store, name: &str, key: &Key, aad: &[u8]) -> Option<Zeroizing<Ve
     file.take(MAX_BYTES).read_to_end(&mut buf).ok()?;
     open(key, aad, &buf).ok()
 }
+mod directory;
 mod prefix;
 
 // Each page authenticates its source, ordinal and whether a successor is required.
