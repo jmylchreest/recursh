@@ -37,9 +37,12 @@ jobs:
             mv "$checksum.clean" "$checksum"
             shasum -a 256 -c "$checksum"
           )
-      - uses: jmylchreest/gha-aur@42fbca0feae50fa1381fa52e6acbbaa1b5684673
+      - name: Check YAML support for the shared recipe config
+        run: python3 -c 'import yaml' || python3 -m pip install PyYAML==6.0.3
+      - uses: jmylchreest/gha-aur@3992aaa811538de9ed42e13a1dcb00ea95d216d8
         with:
           mode: attachments
+          config-file: .github/workflows/aur.yml#jobs.preview.with.config
           assets: target/distrib
           tag: ${{ github.ref_name }}
       - name: Check the generated release attachment
@@ -136,9 +139,6 @@ jobs:
     needs: publish
     permissions:
       contents: write
-    uses: jmylchreest/gha/.github/workflows/aur.yml@6a37f7851f5db405b9619c22e28ffa700ea405b0
+    uses: ./.github/workflows/aur.yml
     with:
-      packages: recursh-bin recursh-git
-      tag: ${{ github.ref_name }}
-      publish: true
-      environment: aur
+      release-tag: ${{ github.ref_name }}

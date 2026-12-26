@@ -9,6 +9,16 @@ Follow the [shell setup instructions](../../README.md#set-up-your-shell) to enab
 
 ## Maintaining the recipes
 
-The pull request preview renders both packages. The aur environment is restricted to release tags, so the next stable release publishes changed Git recipes. To publish a recipe manually, copy `recursh-git/PKGBUILD` into its AUR checkout, run `makepkg --printsrcinfo > .SRCINFO` and commit both files. New upstream commits alone need no AUR push.
+Edit [the inline config](../../.github/workflows/aur.yml) to change either package. The shared defaults
+keep the description, license and runtime dependencies consistent. The Cargo
+preset generates the Git build and tests. Its seed sets the initial metadata
+version. The pinned version helper calculates the installed version at build time.
 
-For the binary package, the GitHub `aur` environment allows only `v*` tags and holds `AUR_SSH_KEY`, `AUR_USERNAME` and `AUR_EMAIL`. Use the release attachment for local builds. The pinned gha-aur action renders packages.toml against the local archive before release and verifies the same recipe against the published download.
+The Arch packages preview generates both PKGBUILDs and their .SRCINFO files.
+The protected aur environment only accepts release tags. A stable release
+publishes changed recipes to the AUR and attaches both PKGBUILDs to GitHub.
+New upstream commits alone need no AUR push.
+
+For a local build, download either recursh-bin.PKGBUILD or recursh-git.PKGBUILD
+from a release that includes it, rename it to PKGBUILD in an empty directory,
+review it and run `makepkg -si`.
