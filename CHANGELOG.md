@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.0.7] - 2026-12-26
+
+### Changed
+
+- Update rustix to 1.1.7 and zocket to 0.2.2.
+- Build Arch packages from shared recipes. The Git package uses the exact version on a release tag and the next patch with a development suffix on later commits.
+
 ## [0.0.6] - 2026-12-25
 
 ### Changed
