@@ -12,7 +12,9 @@ Follow the [shell setup instructions](../../README.md#set-up-your-shell) to enab
 Edit `jobs.stable.with.config` in [aur.yml](../../.github/workflows/aur.yml).
 The preview reuses the package list and configuration through the YAML
 anchors `&packages` and `&recipes`. The defaults apply to both packages.
-The binary recipe describes the release archive and its layout. The Cargo
+Both variants provide `recursh=$pkgver` and conflict with each other and
+`recursh` because they share the same base name. The generator detects
+the directory inside the release archive from its filename and contents. The Cargo
 preset generates the Git build and tests. Its seed sets the initial metadata
 version. The pinned version helper calculates the installed version at build time.
 

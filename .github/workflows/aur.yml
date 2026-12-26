@@ -23,7 +23,7 @@ jobs:
     if: inputs.release-tag != ''
     permissions:
       contents: write
-    uses: jmylchreest/gha/.github/workflows/aur.yml@938915e822b5e9bbab9c30240e6ceefcc7c631eb
+    uses: jmylchreest/gha/.github/workflows/aur.yml@b84b86cc2fabed53a24692d7ef4dc52edb685221
     with:
       packages: &packages recursh-bin recursh-git
       config: &recipes |
@@ -37,11 +37,8 @@ jobs:
             - 'org.freedesktop.secrets: automatic key storage'
         packages:
           recursh-bin:
-            provides: ['recursh={version}']
-            conflicts: [recursh, recursh-git]
             options: ['!strip', '!debug']
             archive: recursh-cli-{arch}-unknown-linux-gnu.tar.xz
-            root: recursh-cli-{arch}-unknown-linux-gnu
             doc-name: recursh
           recursh-git:
             build-system: cargo
@@ -53,7 +50,7 @@ jobs:
 
   preview:
     if: ${{ !inputs.release-tag }}
-    uses: jmylchreest/gha/.github/workflows/aur.yml@938915e822b5e9bbab9c30240e6ceefcc7c631eb
+    uses: jmylchreest/gha/.github/workflows/aur.yml@b84b86cc2fabed53a24692d7ef4dc52edb685221
     with:
       packages: *packages
       config: *recipes
