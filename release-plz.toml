@@ -1,6 +1,8 @@
 [workspace]
 publish = false
 git_only = true
+# All crates share one version and one repository-wide release tag.
+git_tag_name = "v{{ version }}"
 git_release_enable = false
 git_tag_enable = false
 semver_check = false
