@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [0.0.9](https://github.com/jmylchreest/recursh/compare/v0.0.8...v0.0.9) - 2026-12-27
+
+### Added
+
+- Add `recursh-relay-proto` and standalone `recursh-relay` server crates supporting QUIC-first discovery, TLS/TCP fallback, adaptive proof-of-work, blind relaying, and opt-in bounded dead-drop mailbox catch-up.
+- Add optional `relay` feature in `recursh-store` and `recursh-cli` with `recursh relay status|pair|join|sync`, single-use and bounded multi-join (`--max-joins`) PAKE pairing, `--auto-approve` roster installation, and guided join/sync commands.
+- Add `crates/relay/Dockerfile`, `crates/relay/README.md`, and `docs/relay.md` documenting self-hosted and public deployment, configuration, and coexistence with file-based pairing.
+- Bundle `recursh-relay` in GitHub binary releases (`cargo-dist`) and add the `recursh-relay` AUR package recipe.
+
 ## [0.0.8](https://github.com/jmylchreest/recursh/compare/v0.0.7...v0.0.8) - 2026-12-26
 
 ### Added

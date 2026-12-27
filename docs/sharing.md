@@ -4,6 +4,8 @@ Recursh works locally until you create or join a group. Each installation can be
 
 Use sample commands to test this experimental feature. Pairing lets other members **read and retain** commands you publish. Keep sensitive commands out of capture.
 
+For optional relay-based discovery, PAKE pairing, and bounded dead-drop catch-up (which works alongside standard file-based pairing using the same signed roster), see [crates/relay/README.md](../crates/relay/README.md) and [relay.md](relay.md).
+
 ## Pair two installations
 
 Run `recursh status --verbose` on each machine. Unlock both installations. Use a tool such as Syncthing to synchronise the **data** directories in both directions. Never share state, config, credentials or recovery keys. Keep the directories separate and avoid symlinks.

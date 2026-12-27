@@ -1097,5 +1097,118 @@ mod tests {
     }
 }
 
+impl Store {
+    /// Export this installation's public device identity (no private keys) as JSON.
+    ///
+    /// # Errors
+    /// Fails if the installation identity cannot be validated or loaded.
+    pub fn public_identity_json(&self, id: &Identity, key: &Key) -> Result<String> {
+        self.validate(id)?;
+        let device = Device::load(self, id, key)?;
+        String::from_utf8(encode(&device.public)?).map_err(|_| BAD)
+    }
+
+    /// Export the current owner-signed roster JSON from `dir`.
+    ///
+    /// # Errors
+    /// Fails if no trusted group exists or the roster file cannot be read.
+    pub fn roster_export_json(&self, id: &Identity, key: &Key, dir: &Path) -> Result<String> {
+        let s = self.session(id, key, dir)?;
+        let group = self.group(key)?.ok_or(MISSING)?;
+        let roster = Roster::latest(&s.dir, &group.roster.owner, Some(&group.roster))?;
+        let signed: Signed<Roster> = decode(&read(&roster.path(&s.dir))?)?;
+        signed.verify(&roster.members[0])?;
+        String::from_utf8(encode(&signed)?).map_err(|_| BAD)
+    }
+
+    /// Ensure an owner group exists, append `member_public_json` if not already a
+    /// member, publish the newly signed roster to `dir`, commit locally, and
+    /// return the signed roster JSON.
+    ///
+    /// # Errors
+    /// Fails if the caller is not the owner or the member record is invalid.
+    pub fn roster_add_member(
+        &self,
+        id: &Identity,
+        key: &Key,
+        dir: &Path,
+        member_public_json: &str,
+    ) -> Result<String> {
+        let lock = self.local_file("exchange-lock", true)?;
+        lock.lock()?;
+        fs::create_dir_all(dir)?;
+        let s = self.session(id, key, dir)?;
+        let mut roster = if let Some(group) = self.group(key)? {
+            Roster::latest(&s.dir, &group.roster.owner, Some(&group.roster))?
+        } else {
+            let owner = s.device.public.fingerprint()?;
+            let r = Roster {
+                owner,
+                members: vec![s.device.public.clone()],
+                removed: vec![],
+            };
+            r.publish(&s.dir, &s.device)?;
+            let g = s.cursor(r.clone())?;
+            s.commit(&g)?;
+            r
+        };
+        if roster.members[0] != s.device.public {
+            return Err(Error::Exchange("only the owner may approve devices"));
+        }
+        let member: Public = decode(member_public_json.as_bytes())?;
+        member.recipient()?;
+        if !roster.members.iter().any(|p| p == &member) {
+            roster.members.push(member);
+            roster.validate()?;
+            roster.publish(&s.dir, &s.device)?;
+            let next = s.cursor(roster.clone())?;
+            s.commit(&next)?;
+        }
+        let signed: Signed<Roster> = decode(&read(&roster.path(&s.dir))?)?;
+        signed.verify(&roster.members[0])?;
+        String::from_utf8(encode(&signed)?).map_err(|_| BAD)
+    }
+
+    /// Verify an owner-signed roster JSON received over a PAKE-protected pairing
+    /// channel, write it into `dir`, and initialize or update the local trust anchor.
+    ///
+    /// # Errors
+    /// Rejects invalid signatures, rollbacks, or rosters that omit this device.
+    pub fn roster_install(
+        &self,
+        id: &Identity,
+        key: &Key,
+        dir: &Path,
+        signed_roster_json: &str,
+    ) -> Result<()> {
+        let lock = self.local_file("exchange-lock", true)?;
+        lock.lock()?;
+        fs::create_dir_all(dir)?;
+        let s = self.session(id, key, dir)?;
+        let signed: Signed<Roster> = decode(signed_roster_json.as_bytes())?;
+        let roster = &signed.body;
+        roster.validate()?;
+        signed.verify(&roster.members[0])?;
+        if !roster.members.contains(&s.device.public) || !roster.active(&s.device.public) {
+            return Err(Error::Exchange(
+                "roster does not include this device as active",
+            ));
+        }
+        let path = roster.path(&s.dir);
+        let raw = encode(&signed)?;
+        if !path.try_exists()? {
+            publish(&path, &raw)?;
+        }
+        let prev_group = self.group(key)?;
+        if let Some(prev) = &prev_group
+            && roster.revision() < prev.roster.revision()
+        {
+            return Err(Error::Checkpoint(Checkpoint::Rollback));
+        }
+        let next = s.cursor(roster.clone())?;
+        s.commit(&next)
+    }
+}
+
 #[cfg(test)]
 mod benchmark;

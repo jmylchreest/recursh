@@ -1,0 +1,41 @@
+[package]
+name = "recursh-relay"
+description = "Zero-knowledge discovery, blind relay, and optional bounded mailbox server for Recursh"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = true
+repository.workspace = true
+
+[[bin]]
+name = "recursh-relay"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+base64ct.workspace = true
+clap.workspace = true
+quinn.workspace = true
+recursh-relay-proto.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
+rustls-pki-types.workspace = true
+sha2.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+recursh-core.workspace = true
+recursh-store = { workspace = true, features = ["relay"] }
+tempfile.workspace = true
+
+[package.metadata.dist]
+dist = true
+
+[lints]
+workspace = true
