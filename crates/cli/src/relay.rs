@@ -53,6 +53,23 @@ pub enum RelayCommand {
         #[arg(long)]
         pin: Option<String>,
     },
+    /// Promote an active group member (full 64-hex fingerprint) to co-owner.
+    Promote {
+        /// Full 64-hex device fingerprint.
+        fingerprint: String,
+    },
+    /// Demote a promoted co-owner (full 64-hex fingerprint).
+    Demote {
+        /// Full 64-hex device fingerprint.
+        fingerprint: String,
+    },
+    /// Generate and register an offline Ed25519 backup code for reclaiming ownership.
+    RecoveryOwner,
+    /// Reclaim co-owner authority on this installation using the offline backup code.
+    ReclaimOwner {
+        /// 64-hex offline recovery-owner backup code.
+        backup_code: String,
+    },
 }
 
 pub fn run(command: RelayCommand, store: &Store, id: &Identity, key: &Key) -> Result<()> {
@@ -73,6 +90,34 @@ pub fn run(command: RelayCommand, store: &Store, id: &Identity, key: &Key) -> Re
                 join(store, id, key, &uri, auto_approve).await
             }
             RelayCommand::Sync { server, pin } => sync(store, id, key, server, pin).await,
+            RelayCommand::Promote { fingerprint } => {
+                let data_dir = Root::Data.resolve()?;
+                store.owner_promote(id, key, &data_dir, &fingerprint)?;
+                println!("Promoted {fingerprint} to co-owner.");
+                Ok(())
+            }
+            RelayCommand::Demote { fingerprint } => {
+                let data_dir = Root::Data.resolve()?;
+                store.owner_demote(id, key, &data_dir, &fingerprint)?;
+                println!("Demoted {fingerprint} from co-owner.");
+                Ok(())
+            }
+            RelayCommand::RecoveryOwner => {
+                let data_dir = Root::Data.resolve()?;
+                let code = store.owner_set_recovery_key(id, key, &data_dir)?;
+                println!("Store this recovery-owner backup code offline:");
+                println!("{code}");
+                println!();
+                println!("If every owner machine is lost, run on a surviving member:");
+                println!("  recursh relay reclaim-owner <BACKUP_CODE>");
+                Ok(())
+            }
+            RelayCommand::ReclaimOwner { backup_code } => {
+                let data_dir = Root::Data.resolve()?;
+                store.owner_reclaim(id, key, &data_dir, &backup_code)?;
+                println!("This installation is now a co-owner of the group.");
+                Ok(())
+            }
         }
     })
 }
@@ -265,11 +310,11 @@ async fn sync(
         "Announced (expires at {expires_at}). Discovered {} peer(s).",
         peers.len()
     );
-    if let Ok(pulled) = mailbox_pull_dir(&client, topics.clone(), &data_dir).await {
+    if let Ok(pulled) = mailbox_pull_dir(&client, &secret, topics.clone(), &data_dir).await {
         println!("Mailbox pulled {pulled} new object(s).");
     }
     let _ = store.exchange(id, key, &data_dir, Operation::Sync);
-    if let Ok(pushed) = mailbox_push_dir(&client, active, &data_dir).await {
+    if let Ok(pushed) = mailbox_push_dir(&client, &secret, active, &data_dir).await {
         println!("Mailbox pushed {pushed} new object(s).");
     }
     Ok(())

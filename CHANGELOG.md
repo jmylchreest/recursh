@@ -10,6 +10,7 @@
 - Add optional `relay` feature in `recursh-store` and `recursh-cli` with `recursh relay status|pair|join|sync`, single-use and bounded multi-join (`--max-joins`) PAKE pairing, `--auto-approve` roster installation, and guided join/sync commands.
 - Add `crates/relay/Dockerfile`, `crates/relay/README.md`, and `docs/relay.md` documenting self-hosted and public deployment, configuration, and coexistence with file-based pairing.
 - Bundle `recursh-relay` in GitHub binary releases (`cargo-dist`) and add the `recursh-relay` AUR package recipe.
+- Add multi-owner roster support (`extra_owners`), offline Ed25519 `recovery_owner` backup-code takeover (`recursh relay promote|demote|recovery-owner|reclaim-owner`), and AES-256-GCM encryption for dead-drop mailbox envelopes derived from `transport_secret`.
 
 ## [0.0.8](https://github.com/jmylchreest/recursh/compare/v0.0.7...v0.0.8) - 2026-12-26
 

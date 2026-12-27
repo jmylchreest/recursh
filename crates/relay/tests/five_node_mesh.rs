@@ -302,7 +302,7 @@ async fn five_node_mixed_pairing_sync_deaddrop_and_autocomplete() {
     let topics = transport_secret.candidate_topics(now).unwrap();
 
     // Push the latest owner roster to the dead-drop mailbox so node2 catches up too.
-    mailbox_push_dir(&owner_client, topic, node1.data())
+    mailbox_push_dir(&owner_client, &transport_secret, topic, node1.data())
         .await
         .unwrap();
 
@@ -319,7 +319,7 @@ async fn five_node_mixed_pairing_sync_deaddrop_and_autocomplete() {
     // First sync everyone to the final 5-member roster so all captures are sealed to all 5 members.
     for node in &all_nodes {
         let client = RelayClient::new(endpoint.clone());
-        mailbox_pull_dir(&client, topics.clone(), node.data())
+        mailbox_pull_dir(&client, &transport_secret, topics.clone(), node.data())
             .await
             .unwrap();
         node.store
@@ -334,17 +334,37 @@ async fn five_node_mixed_pairing_sync_deaddrop_and_autocomplete() {
             .exchange(&node.id, &node.key, node.data(), Operation::Sync)
             .unwrap();
         let client = RelayClient::new(endpoint.clone());
-        mailbox_push_dir(&client, topic, node.data()).await.unwrap();
+        mailbox_push_dir(&client, &transport_secret, topic, node.data())
+            .await
+            .unwrap();
     }
 
-    // 5. Every node pulls from the dead-drop mailbox and verifies search + prefix autocomplete
+    // 5. Prove dead-drop files on the relay's disk are opaque AES-256-GCM ciphertext.
+    let mut disk_blobs = 0usize;
+    for topic_dir in std::fs::read_dir(mailbox_dir.path()).unwrap() {
+        let topic_dir = topic_dir.unwrap();
+        for blob in std::fs::read_dir(topic_dir.path()).unwrap() {
+            let bytes = std::fs::read(blob.unwrap().path()).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains("deploy-prod"), "command leaked on disk");
+            assert!(!text.contains(".roster"), "roster filename leaked on disk");
+            assert!(
+                !text.contains(&owner_fp),
+                "owner fingerprint leaked on disk"
+            );
+            disk_blobs += 1;
+        }
+    }
+    assert!(disk_blobs > 0, "expected encrypted blobs on mailbox disk");
+
+    // 6. Every node pulls from the dead-drop mailbox and verifies search + prefix autocomplete
     //    covers commands captured on ALL 5 nodes (including direct-paired node2!).
     let mut expected: Vec<String> = shared_cmds.iter().map(|s| (*s).to_owned()).collect();
     expected.sort();
 
     for node in &all_nodes {
         let client = RelayClient::new(endpoint.clone());
-        mailbox_pull_dir(&client, topics.clone(), node.data())
+        mailbox_pull_dir(&client, &transport_secret, topics.clone(), node.data())
             .await
             .unwrap();
         let all_cmds = node.commands();
@@ -362,6 +382,44 @@ async fn five_node_mixed_pairing_sync_deaddrop_and_autocomplete() {
             node.name
         );
     }
+
+    // 7. Verify co-owner promotion + offline recovery-owner backup code takeover.
+    let node3_pub_json = node3
+        .store
+        .public_identity_json(&node3.id, &node3.key)
+        .unwrap();
+    let node3_fp = {
+        let mut h = sha2::Sha256::new();
+        use sha2::Digest;
+        h.update(node3_pub_json.as_bytes());
+        hex::encode(h.finalize())
+    };
+    node1
+        .store
+        .owner_promote(&node1.id, &node1.key, node1.data(), &node3_fp)
+        .unwrap();
+    let backup_code = node1
+        .store
+        .owner_set_recovery_key(&node1.id, &node1.key, node1.data())
+        .unwrap();
+    copy_dir_files(node1.data(), node4.data());
+    node4
+        .store
+        .exchange(&node4.id, &node4.key, node4.data(), Operation::Sync)
+        .unwrap();
+    node4
+        .store
+        .owner_reclaim(&node4.id, &node4.key, node4.data(), &backup_code)
+        .unwrap();
+    node4
+        .store
+        .owner_demote(&node4.id, &node4.key, node4.data(), &node3_fp)
+        .unwrap();
+    copy_dir_files(node4.data(), node2.data());
+    node2
+        .store
+        .exchange(&node2.id, &node2.key, node2.data(), Operation::Sync)
+        .unwrap();
 
     server.shutdown();
 }

@@ -711,22 +711,31 @@ struct MailboxEnvelope {
     body_b64: String,
 }
 
+const MAILBOX_AAD: &[u8] = b"recursh-mailbox-envelope-v1";
+
+fn mailbox_key(secret: &TransportSecret) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"recursh-mailbox-key-v1");
+    hasher.update(secret.as_bytes());
+    hasher.finalize().into()
+}
+
 /// Push all local exchange files in `exchange_dir` to the relay's dead-drop
-/// mailbox and return the count of uploaded objects.
+/// mailbox as AES-256-GCM encrypted envelopes keyed by `secret`.
+///
+/// The relay only ever observes opaque ciphertext, size, and SHA-256 hash.
 pub async fn mailbox_push_dir(
     client: &RelayClient,
+    secret: &TransportSecret,
     topic: TopicId,
     exchange_dir: &std::path::Path,
 ) -> Result<usize> {
     if !exchange_dir.exists() {
         return Ok(0);
     }
-    let existing: std::collections::HashSet<String> = client
-        .mailbox_list(vec![topic])
-        .await?
-        .into_iter()
-        .map(|e| e.hash)
-        .collect();
+    let key = mailbox_key(secret);
+    let existing_count = client.mailbox_list(vec![topic]).await?.len();
+    let _ = existing_count;
     let mut uploaded = 0;
     for entry in std::fs::read_dir(exchange_dir)? {
         let entry = entry?;
@@ -741,29 +750,33 @@ pub async fn mailbox_push_dir(
             name,
             body_b64: Base64::encode_string(&bytes),
         };
-        let raw = serde_json::to_vec(&envelope).map_err(|_| Error::Invalid)?;
-        let hash = hex::encode(Sha256::digest(&raw));
-        if existing.contains(&hash) {
-            continue;
-        }
-        client.mailbox_put(topic, &raw).await?;
+        let plain = serde_json::to_vec(&envelope).map_err(|_| Error::Invalid)?;
+        let ciphertext = seal_pake(&key, MAILBOX_AAD, &plain)?;
+        client.mailbox_put(topic, &ciphertext).await?;
         uploaded += 1;
     }
     Ok(uploaded)
 }
 
-/// Pull missing exchange files from the relay's dead-drop mailbox into
-/// `exchange_dir`. Rejects unsafe filenames and never overwrites immutable files.
+/// Pull and decrypt missing exchange files from the relay's dead-drop mailbox
+/// into `exchange_dir`. Rejects tampered envelopes and unsafe filenames, and
+/// never overwrites immutable files.
 pub async fn mailbox_pull_dir(
     client: &RelayClient,
+    secret: &TransportSecret,
     topics: Vec<TopicId>,
     exchange_dir: &std::path::Path,
 ) -> Result<usize> {
     std::fs::create_dir_all(exchange_dir)?;
+    let key = mailbox_key(secret);
     let objects = client.mailbox_list(topics).await?;
     let mut pulled = 0;
     for obj in objects {
-        let raw = client.mailbox_get(obj.topic, &obj.hash).await?;
+        let ciphertext = client.mailbox_get(obj.topic, &obj.hash).await?;
+        let Ok(raw) = open_pake(&key, MAILBOX_AAD, &ciphertext) else {
+            // Skip envelopes encrypted with a different epoch/secret or corrupted.
+            continue;
+        };
         let env: MailboxEnvelope = serde_json::from_slice(&raw).map_err(|_| Error::Invalid)?;
         if env.name.is_empty()
             || env.name.contains('/')

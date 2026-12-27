@@ -143,4 +143,29 @@ recursh relay status
 recursh relay sync --server quic://relay.example.org:4433 --pin spki-sha256:...
 ```
 
-`recursh relay sync` announces on the daily rotating opaque topic ID, discovers online peers, pulls any unseen encrypted envelopes from the dead-drop mailbox into the local data directory, runs the standard `recursh sync` verification and flush, and pushes new local exchange objects back to the mailbox when enabled.
+`recursh relay sync` announces on the daily rotating opaque topic ID, discovers online peers, pulls and decrypts any unseen envelopes from the dead-drop mailbox into the local data directory, runs the standard `recursh sync` verification and flush, and pushes new local exchange objects back to the mailbox when enabled.
+
+Every mailbox envelope is encrypted with AES-256-GCM using a key derived from the group `transport_secret` before upload, so the relay server sees only opaque ciphertext, size, and SHA-256 hash on disk (no filenames, owner fingerprints, roster JSON, or checkpoints).
+
+## Multiple owners and owner recovery
+
+The original `owner` fingerprint stays the group's permanent ID for filenames and existing batch hashes, while additional trusted machines can be promoted to co-owners (`extra_owners` in the signed roster). Any active owner can approve, revoke, promote, and demote devices:
+
+```sh
+recursh relay promote <FULL_64_HEX_FINGERPRINT>
+recursh relay demote <FULL_64_HEX_FINGERPRINT>
+```
+
+To recover if every owner machine is permanently lost, register an offline Ed25519 recovery-owner backup code (separate from the per-writer history decryption key):
+
+```sh
+recursh relay recovery-owner
+```
+
+Store the printed 64-hex code offline. If all owner machines fail, run on any active surviving member:
+
+```sh
+recursh relay reclaim-owner <BACKUP_CODE>
+```
+
+That machine signs the next roster revision using the backup code and promotes itself to co-owner. Surviving peers verify the signature against the registered `recovery_owner` public key and accept it automatically.

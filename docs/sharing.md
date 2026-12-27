@@ -94,7 +94,7 @@ A shared read stops if a listed object is missing or a checkpoint moves backward
 
 ## Trust and limits
 
-Each installation has its own Ed25519 signing key and age recipient key. Its fingerprint covers both public keys and the writer ID. The owner signs membership changes. Writers encrypt each batch for its approved audience and, if configured, their own recovery recipient. Readers verify signatures, screen records and deduplicate by writer and event ID.
+Each installation has its own Ed25519 signing key and age recipient key. Its fingerprint covers both public keys and the writer ID. An active owner signs membership changes (the original owner stays the group ID, and additional co-owners can be promoted or recovered with an offline `recovery_owner` backup code; see [crates/relay/README.md](../crates/relay/README.md#multiple-owners-and-owner-recovery)). Writers encrypt each batch for its approved audience and, if configured, their own recovery recipient. Readers verify signatures, screen records and deduplicate by writer and event ID.
 
 The transport can see membership, signing identifiers, sizes and timing. Each roster, batch and private membership record must fit in 32 MiB. There is no fixed device count.
 

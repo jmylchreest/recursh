@@ -74,6 +74,16 @@ Public instances should log only aggregate counters: active connections, bytes r
 
 Group identity stays anchored in the owner's Ed25519 signing key and `age::pq` recipient key. Server URLs are never part of a device fingerprint or trust anchor.
 
+### Multiple owners and offline recovery takeover
+
+To avoid turning the original owner machine into a single point of failure while keeping existing filenames and batch hashes stable, `Roster` retains the immutable `owner` fingerprint as the group ID and adds three optional fields:
+
+- `extra_owners`: fingerprints of promoted active co-owners that share full approval, revocation, promotion, and demotion authority.
+- `recovery_owner`: optional offline Ed25519 public key authorised to sign a roster revision reclaiming co-owner authority on a surviving active member if every owner machine is lost.
+- `meta_rev`: monotonic counter incremented when `extra_owners` or `recovery_owner` changes.
+
+When verifying each new roster revision, clients accept a signature from any active owner in the previous revision, or from `recovery_owner` when present.
+
 ### Group transport secret and rotating topics
 
 Each group holds a random 256-bit `transport_secret` shared among active members during pairing. Clients never send this secret or the owner fingerprint to any server.
@@ -165,6 +175,7 @@ Rules for pairing slots:
 Mailbox mode is strictly a temporary catch-up buffer, not a permanent store.
 
 - Keys are `(topic_id, sha256_hash)` with immutable ciphertext bodies up to `MAX_OBJECT` (32 MiB, matching `exchange.rs`, with normal sync batches well under 1 MiB).
+- Clients wrap each exchange file in a `MailboxEnvelope` and encrypt it with AES-256-GCM using a key derived from `transport_secret` (`SHA-256("recursh-mailbox-key-v1" || transport_secret)`) before upload, so filenames, owner fingerprints, rosters, and checkpoints are never readable on the relay's disk.
 - Public servers enforce configurable defaults such as:
   - Maximum object retention TTL (for example 14 days).
   - Per-topic byte cap (for example 32 MiB) with oldest-first eviction.
