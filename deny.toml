@@ -4,7 +4,8 @@ ignore = ["RUSTSEC-2026-0374"]
 yanked = "deny"
 
 [licenses]
-allow = ["BSD-3-Clause", "Apache-2.0", "MIT", "Unicode-3.0", "Zlib", "Apache-2.0 WITH LLVM-exception"]
+# ISC covers ring, untrusted and rustls-webpki, which the relay's QUIC and TLS stack pulls in.
+allow = ["BSD-3-Clause", "Apache-2.0", "ISC", "MIT", "Unicode-3.0", "Zlib", "Apache-2.0 WITH LLVM-exception"]
 
 [licenses.private]
 ignore = true

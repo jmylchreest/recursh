@@ -7,9 +7,26 @@ rust-version.workspace = true
 publish.workspace = true
 repository.workspace = true
 
+[features]
+default = []
+relay = [
+    "dep:base64ct",
+    "dep:quinn",
+    "dep:recursh-relay-proto",
+    "dep:rustls",
+    "dep:rustls-pki-types",
+    "dep:tokio",
+    "dep:tokio-rustls",
+]
+
 [dependencies]
 age = { version = "=0.13.0", default-features = false }
+base64ct = { workspace = true, optional = true }
 ed25519-dalek = { version = "=3.0.0", features = ["zeroize"] }
+quinn = { workspace = true, optional = true }
+recursh-relay-proto = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+rustls-pki-types = { workspace = true, optional = true }
 sha2 = "=0.11.3"
 recursh-core.workspace = true
 aes-gcm = { version = "=0.11.1", features = ["zeroize"] }
@@ -22,6 +39,8 @@ serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, optional = true }
 zeroize.workspace = true
 
 [lints]

@@ -15,8 +15,8 @@ impl Session<'_> {
     pub(super) fn revoke(&self, group: Group, pin: &str) -> Result<String> {
         check_pin(pin)?;
         let mut roster = Roster::latest(&self.dir, &group.roster.owner, Some(&group.roster))?;
-        if roster.members[0] != self.device.public || pin == roster.owner {
-            return Err(Error::Exchange("only the owner can revoke another device"));
+        if !roster.is_owner(&self.device.public) || pin == roster.owner {
+            return Err(Error::Exchange("only an owner can revoke another device"));
         }
         let target = self.resolve(Some(&group), Some(pin))?;
         if !roster.active(target) {

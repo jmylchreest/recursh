@@ -89,10 +89,68 @@ recursh status --verbose
 
 Recursh records commands that start with a space. In Zsh or Bash, set `RECURSH_PRIVATE=1` to pause capture and `unset RECURSH_PRIVATE` to resume. In Fish, use `set -g RECURSH_PRIVATE 1` and `set -e RECURSH_PRIVATE`. Secret detection can miss credentials. Your shell may still write its own history, and its own space exclusion does not apply to Recursh.
 
+## Sync across multiple machines (Quickstart)
+
+Both methods share the same owner-signed roster, so you can mix file sync and a relay in the same group.
+
+### Option A: File sync (Syncthing, rsync, or S3)
+
+Sync only each machine's **data** directory (`recursh status --verbose` shows the path). Never share `state`, credentials, or recovery keys.
+
+```sh
+# 1. On the first machine (owner)
+recursh devices create
+
+# 2. On each additional machine (after files sync)
+recursh devices join <OWNER_FINGERPRINT>
+
+# 3. On the owner (verify full fingerprints first)
+recursh devices pending
+recursh devices approve <REQUESTING_FINGERPRINT>
+
+# 4. On all machines
+recursh sync
+```
+
+New groups publish automatically on activity after that.
+
+### Option B: `recursh-relay` (3 to 5 machines with one command)
+
+Install with relay support (`cargo install --locked --path crates/cli --features relay`) and point at a running [recursh-relay](crates/relay/README.md) server.
+
+```sh
+# 1. On the first machine (owner). Add --pin spki-sha256:... for self-signed certs.
+recursh relay pair --server quic://relay.example.org:4433 --max-joins 3 --auto-approve
+
+# 2. On each joining machine, run the exact command printed by step 1:
+recursh relay join 'recursh://pair?...' --auto-approve
+
+# 3. On all machines
+recursh relay sync --server quic://relay.example.org:4433
+```
+
+### Add a co-owner and backup recovery code
+
+Any active owner can promote a second trusted machine so the first machine is not a single point of failure:
+
+```sh
+recursh devices                                 # copy the full 64-hex fingerprint
+recursh relay promote <FULL_64_HEX_FINGERPRINT> # promote to co-owner
+recursh relay demote <FULL_64_HEX_FINGERPRINT>  # remove co-owner role later
+```
+
+Save an offline backup code in case every owner machine is lost:
+
+```sh
+recursh relay recovery-owner                    # run on an owner, store code offline
+recursh relay reclaim-owner <BACKUP_CODE>       # run on a surviving member if needed
+```
+
 ## Guides
 
 - [Settings, filters and imports](docs/local.md)
 - [Pairing, sync and recovery](docs/sharing.md)
+- [Relay server setup and pairing](crates/relay/README.md) and [relay design](docs/relay.md)
 - [Security and limitations](docs/security.md)
 - [Contributing](CONTRIBUTING.md), [roadmap](TODO/README.md) and [changes](CHANGELOG.md)
 
