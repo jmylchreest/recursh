@@ -9,7 +9,7 @@
 - Add `recursh-relay-proto` and standalone `recursh-relay` server crates supporting QUIC-first discovery, TLS/TCP fallback, adaptive proof-of-work, blind relaying, and opt-in bounded dead-drop mailbox catch-up.
 - Add optional `relay` feature in `recursh-store` and `recursh-cli` with `recursh relay status|pair|join|sync`, single-use and bounded multi-join (`--max-joins`) PAKE pairing, `--auto-approve` roster installation, and guided join/sync commands.
 - Add `crates/relay/Dockerfile`, `crates/relay/README.md`, and `docs/relay.md` documenting self-hosted and public deployment, configuration, and coexistence with file-based pairing.
-- Bundle `recursh-relay` in GitHub binary releases (`cargo-dist`) and add the `recursh-relay` AUR package recipe.
+- Bundle `recursh-relay` in GitHub binary releases (`cargo-dist`) and add the `recursh-relay-bin` AUR package recipe.
 - Add multi-owner roster support (`extra_owners`), offline Ed25519 `recovery_owner` backup-code takeover (`recursh relay promote|demote|recovery-owner|reclaim-owner`), and AES-256-GCM encryption for dead-drop mailbox envelopes derived from `transport_secret`.
 
 ### Changed
