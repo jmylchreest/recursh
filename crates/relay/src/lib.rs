@@ -7,12 +7,13 @@ pub mod server;
 pub mod state;
 
 use recursh_relay_proto::GeneratedCert;
-use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls_pki_types::{
+    CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer,
+    pem::{Error as PemError, PemObject},
+};
 use std::{
-    fs::File,
-    io::BufReader,
     net::SocketAddr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -137,20 +138,32 @@ pub struct TlsMaterial {
     pub spki_pin: Option<String>,
 }
 
+/// Map a PEM parsing failure onto the relay error type, keeping I/O failures as I/O.
+fn pem_error(path: &Path, error: PemError) -> Error {
+    match error {
+        PemError::Io(e) => Error::Io(e),
+        other => Error::Tls(format!("failed to read {}: {other}", path.display())),
+    }
+}
+
 /// Load PEM TLS material from disk or generate a self-signed Ed25519 certificate.
 pub fn load_or_generate_tls(config: &Config) -> Result<TlsMaterial> {
     match (&config.tls_cert, &config.tls_key) {
         (Some(cert_path), Some(key_path)) => {
-            let mut cert_reader = BufReader::new(File::open(cert_path)?);
-            let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut cert_reader)
-                .collect::<std::result::Result<Vec<_>, _>>(
-            )?;
+            let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert_path)
+                .map_err(|e| pem_error(cert_path, e))?
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|e| pem_error(cert_path, e))?;
             if certs.is_empty() {
                 return Err(Error::Tls("no certificates found in PEM file".into()));
             }
-            let mut key_reader = BufReader::new(File::open(key_path)?);
-            let key = rustls_pemfile::private_key(&mut key_reader)?
-                .ok_or_else(|| Error::Tls("no private key found in PEM file".into()))?;
+            let key = match PrivateKeyDer::from_pem_file(key_path) {
+                Ok(key) => key,
+                Err(PemError::NoItemsFound) => {
+                    return Err(Error::Tls("no private key found in PEM file".into()));
+                }
+                Err(e) => return Err(pem_error(key_path, e)),
+            };
             let spki_pin = recursh_relay_proto::tls::cert_spki_pin(certs[0].as_ref());
             Ok(TlsMaterial {
                 certs,
@@ -185,4 +198,79 @@ pub fn build_rustls_server_config(tls: &TlsMaterial) -> Result<Arc<rustls::Serve
         .map_err(|e| Error::Tls(e.to_string()))?;
     server_config.alpn_protocols = vec![b"recursh-relay-v1".to_vec()];
     Ok(Arc::new(server_config))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64ct::{Base64, Encoding};
+
+    fn pem_section(label: &str, der: &[u8]) -> String {
+        let encoded = Base64::encode_string(der);
+        let mut section = format!("-----BEGIN {label}-----\n");
+        for line in encoded.as_bytes().chunks(64) {
+            section.push_str(std::str::from_utf8(line).expect("base64 output is ASCII"));
+            section.push('\n');
+        }
+        section.push_str("-----END ");
+        section.push_str(label);
+        section.push_str("-----\n");
+        section
+    }
+
+    fn config_with_material(certificate: &str, key: &str) -> (tempfile::TempDir, Config) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let cert_path = dir.path().join("cert.pem");
+        let key_path = dir.path().join("key.pem");
+        std::fs::write(&cert_path, certificate).expect("write certificate");
+        std::fs::write(&key_path, key).expect("write key");
+        let config = Config {
+            tls_cert: Some(cert_path),
+            tls_key: Some(key_path),
+            ..Config::default()
+        };
+        (dir, config)
+    }
+
+    #[test]
+    fn loads_pem_certificate_and_key_from_disk() {
+        let generated = GeneratedCert::generate_self_signed("recursh-relay").expect("generate");
+        let (_dir, config) = config_with_material(
+            &pem_section("CERTIFICATE", &generated.cert_der),
+            &pem_section("PRIVATE KEY", &generated.key_der),
+        );
+
+        let tls = load_or_generate_tls(&config).expect("load PEM material");
+
+        assert_eq!(tls.certs.len(), 1);
+        assert_eq!(tls.certs[0].as_ref(), generated.cert_der.as_slice());
+        assert_eq!(tls.spki_pin.as_deref(), Some(generated.spki_pin.as_str()));
+        assert!(matches!(tls.key, PrivateKeyDer::Pkcs8(_)));
+    }
+
+    #[test]
+    fn rejects_pem_key_file_without_a_key() {
+        let generated = GeneratedCert::generate_self_signed("recursh-relay").expect("generate");
+        let (_dir, config) =
+            config_with_material(&pem_section("CERTIFICATE", &generated.cert_der), "");
+
+        match load_or_generate_tls(&config) {
+            Err(Error::Tls(message)) => assert_eq!(message, "no private key found in PEM file"),
+            Err(other) => panic!("unexpected error: {other}"),
+            Ok(_) => panic!("an empty key file must not load"),
+        }
+    }
+
+    #[test]
+    fn rejects_pem_certificate_file_without_a_certificate() {
+        let generated = GeneratedCert::generate_self_signed("recursh-relay").expect("generate");
+        let (_dir, config) =
+            config_with_material("", &pem_section("PRIVATE KEY", &generated.key_der));
+
+        match load_or_generate_tls(&config) {
+            Err(Error::Tls(message)) => assert_eq!(message, "no certificates found in PEM file"),
+            Err(other) => panic!("unexpected error: {other}"),
+            Ok(_) => panic!("an empty certificate file must not load"),
+        }
+    }
 }
