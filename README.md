@@ -152,6 +152,6 @@ recursh relay reclaim-owner <BACKUP_CODE>       # run on a surviving member if n
 - [Pairing, sync and recovery](docs/sharing.md)
 - [Relay server setup and pairing](crates/relay/README.md) and [relay design](docs/relay.md)
 - [Security and limitations](docs/security.md)
-- [Contributing](CONTRIBUTING.md), [roadmap](TODO/README.md) and [changes](CHANGELOG.md)
+- [Contributing](CONTRIBUTING.md), [open issues](https://github.com/jmylchreest/recursh/issues) and [changes](CHANGELOG.md)
 
 [MIT licence](LICENSE) © 2026 John Mylchreest
