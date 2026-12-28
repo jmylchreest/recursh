@@ -12,6 +12,11 @@
 - Bundle `recursh-relay` in GitHub binary releases (`cargo-dist`) and add the `recursh-relay` AUR package recipe.
 - Add multi-owner roster support (`extra_owners`), offline Ed25519 `recovery_owner` backup-code takeover (`recursh relay promote|demote|recovery-owner|reclaim-owner`), and AES-256-GCM encryption for dead-drop mailbox envelopes derived from `transport_secret`.
 
+### Changed
+
+- Load relay TLS material through `rustls-pki-types` and drop the unmaintained `rustls-pemfile` dependency (RUSTSEC-2025-0134).
+- Update `zbus` to 6.9.0 so an unknown D-Bus header field no longer cuts a client off the bus (RUSTSEC-2026-0724).
+
 ## [0.0.8](https://github.com/jmylchreest/recursh/compare/v0.0.7...v0.0.8) - 2026-12-26
 
 ### Added
