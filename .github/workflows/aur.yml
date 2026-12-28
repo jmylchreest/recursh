@@ -38,7 +38,7 @@ jobs:
     if: inputs.release-tag != ''
     permissions:
       contents: write
-    uses: jmylchreest/gha/.github/workflows/aur.yml@5e48ba12bfd26401db53cb1abd49aca7ebccc515 # v1.1.0
+    uses: jmylchreest/gha/.github/workflows/aur.yml@591b20dbfeb4a4bb2e166b43909e2a22187d4177 # v1.2.0
     with:
       packages: &packages recursh-bin recursh-git recursh-relay-bin
       config: &recipes |
@@ -76,7 +76,7 @@ jobs:
 
   preview:
     if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.release-tag)
-    uses: jmylchreest/gha/.github/workflows/aur.yml@5e48ba12bfd26401db53cb1abd49aca7ebccc515 # v1.1.0
+    uses: jmylchreest/gha/.github/workflows/aur.yml@591b20dbfeb4a4bb2e166b43909e2a22187d4177 # v1.2.0
     with:
       validate: ${{ inputs.validate || 'metadata' }}
       packages: *packages
@@ -87,7 +87,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
-    uses: jmylchreest/gha/.github/workflows/aur.yml@5e48ba12bfd26401db53cb1abd49aca7ebccc515 # v1.1.0
+    uses: jmylchreest/gha/.github/workflows/aur.yml@591b20dbfeb4a4bb2e166b43909e2a22187d4177 # v1.2.0
     with:
       packages: recursh-git
       config: *recipes
