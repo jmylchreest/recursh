@@ -175,19 +175,57 @@ impl<T: Serialize> Signed<T> {
     }
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 struct Roster {
     owner: String,
     members: Vec<Public>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     removed: Vec<(usize, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    extra_owners: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery_owner: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    meta_rev: usize,
 }
 impl Roster {
     const fn revision(&self) -> usize {
-        self.members.len() + self.removed.len()
+        self.members.len() + self.removed.len() + self.meta_rev
     }
     fn active(&self, p: &Public) -> bool {
         !self.removed.iter().any(|(_, writer)| writer == &p.writer)
+    }
+    fn is_owner(&self, p: &Public) -> bool {
+        if !self.active(p) {
+            return false;
+        }
+        if self.members.first().is_some_and(|m| m == p) {
+            return true;
+        }
+        p.fingerprint()
+            .is_ok_and(|fp| self.extra_owners.iter().any(|o| o == &fp))
+    }
+    fn verify_signed(&self, signed: &Signed<Self>, previous: Option<&Self>) -> Result<()> {
+        let authority = previous.unwrap_or(self);
+        for member in &authority.members {
+            if authority.is_owner(member) && signed.verify(member).is_ok() {
+                return Ok(());
+            }
+        }
+        if let Some(recovery_pk) = authority.recovery_owner
+            && let Ok(key) = VerifyingKey::from_bytes(&recovery_pk)
+            && let Ok(sig_bytes) = hex::decode(&signed.signature)
+            && let Ok(sig) = Signature::from_slice(&sig_bytes)
+            && key.verify_strict(&encode(&signed.body)?, &sig).is_ok()
+        {
+            return Ok(());
+        }
+        Err(BAD)
     }
     const fn size(&self) -> usize {
         self.members.len() - self.removed.len()
@@ -214,6 +252,7 @@ impl Roster {
         let mut writers = HashSet::new();
         let mut signing = HashSet::new();
         let mut recipients = HashSet::new();
+        let mut fingerprints = HashSet::new();
         for p in &self.members {
             if p.writer.len() != 32
                 || !p.writer.bytes().all(|b| b.is_ascii_hexdigit())
@@ -223,7 +262,18 @@ impl Roster {
             {
                 return Err(BAD);
             }
+            fingerprints.insert(p.fingerprint()?);
             p.recipient()?;
+        }
+        let mut seen_owners = HashSet::new();
+        for fp in &self.extra_owners {
+            if fp.len() != 64
+                || !fp.bytes().all(|b| b.is_ascii_hexdigit())
+                || !seen_owners.insert(fp)
+                || !fingerprints.contains(fp)
+            {
+                return Err(BAD);
+            }
         }
         Ok(())
     }
@@ -242,6 +292,9 @@ impl Roster {
             owner: self.owner.clone(),
             members: Vec::new(),
             removed: vec![],
+            extra_owners: vec![],
+            recovery_owner: None,
+            meta_rev: 0,
         })?;
         let mut prefix = Sha256::new();
         prefix.update(empty.strip_suffix(b"]}").ok_or(BAD)?);
@@ -286,7 +339,7 @@ impl Roster {
         let mut current = pinned.cloned();
         if let Some(old) = &current {
             let signed: Signed<Self> = decode(&read(&old.path(dir))?)?;
-            signed.verify(&old.members[0])?;
+            old.verify_signed(&signed, None)?;
             if signed.body.hash()? != old.hash()? {
                 return Err(BAD);
             }
@@ -305,6 +358,7 @@ impl Roster {
                 || current.as_ref().is_some_and(|old| {
                     !r.members.starts_with(&old.members)
                         || !r.removed.starts_with(&old.removed)
+                        || r.meta_rev < old.meta_rev
                         || r.removed
                             .get(old.removed.len())
                             .is_some_and(|(n, _)| *n != old.members.len())
@@ -315,7 +369,7 @@ impl Roster {
             if r.members[0].fingerprint()? != owner {
                 return Err(BAD);
             }
-            signed.verify(&r.members[0])?;
+            r.verify_signed(&signed, current.as_ref())?;
             r.validate()?;
             current = Some(signed.body);
         }
@@ -608,8 +662,8 @@ impl Session<'_> {
     fn pair(&self, pin: &str, group: &Group) -> Result<Vec<DeviceRow>> {
         check_pin(pin)?;
         let mut roster = Roster::latest(&self.dir, &group.roster.owner, Some(&group.roster))?;
-        if roster.members[0] != self.device.public {
-            return Err(Error::Exchange("only the owner may approve devices"));
+        if !roster.is_owner(&self.device.public) {
+            return Err(Error::Exchange("only an owner may approve devices"));
         }
         let hash = roster.hash()?;
         let req: Signed<Request> = decode(&read(&self.dir.join(format!("{pin}-{hash}.request")))?)?;
@@ -636,6 +690,9 @@ impl Session<'_> {
             owner,
             members: vec![self.device.public.clone()],
             removed: vec![],
+            extra_owners: vec![],
+            recovery_owner: None,
+            meta_rev: 0,
         };
         let next = self.cursor(roster)?;
         next.roster.publish(&self.dir, &self.device)?;
@@ -1054,6 +1111,9 @@ mod tests {
         let mut roster = Roster {
             owner: devices[0].public.fingerprint()?,
             removed: vec![],
+            extra_owners: vec![],
+            recovery_owner: None,
+            meta_rev: 0,
             members: devices[..ORIGINAL]
                 .iter()
                 .map(|d| d.public.clone())
@@ -1094,6 +1154,267 @@ mod tests {
         roster.members.push(devices[0].public.clone());
         assert!(roster.validate().is_err());
         Ok(())
+    }
+}
+
+impl Store {
+    /// Export this installation's public device identity (no private keys) as JSON.
+    ///
+    /// # Errors
+    /// Fails if the installation identity cannot be validated or loaded.
+    pub fn public_identity_json(&self, id: &Identity, key: &Key) -> Result<String> {
+        self.validate(id)?;
+        let device = Device::load(self, id, key)?;
+        String::from_utf8(encode(&device.public)?).map_err(|_| BAD)
+    }
+
+    /// Export the current owner-signed roster JSON from `dir`.
+    ///
+    /// # Errors
+    /// Fails if no trusted group exists or the roster file cannot be read.
+    pub fn roster_export_json(&self, id: &Identity, key: &Key, dir: &Path) -> Result<String> {
+        let s = self.session(id, key, dir)?;
+        let group = self.group(key)?.ok_or(MISSING)?;
+        let roster = Roster::latest(&s.dir, &group.roster.owner, Some(&group.roster))?;
+        let signed: Signed<Roster> = decode(&read(&roster.path(&s.dir))?)?;
+        roster.verify_signed(&signed, None)?;
+        String::from_utf8(encode(&signed)?).map_err(|_| BAD)
+    }
+
+    /// Ensure an owner group exists, append `member_public_json` if not already a
+    /// member, publish the newly signed roster to `dir`, commit locally, and
+    /// return the signed roster JSON.
+    ///
+    /// # Errors
+    /// Fails if the caller is not an active owner or the member record is invalid.
+    pub fn roster_add_member(
+        &self,
+        id: &Identity,
+        key: &Key,
+        dir: &Path,
+        member_public_json: &str,
+    ) -> Result<String> {
+        let lock = self.local_file("exchange-lock", true)?;
+        lock.lock()?;
+        fs::create_dir_all(dir)?;
+        let s = self.session(id, key, dir)?;
+        let mut roster = if let Some(group) = self.group(key)? {
+            Roster::latest(&s.dir, &group.roster.owner, Some(&group.roster))?
+        } else {
+            let owner = s.device.public.fingerprint()?;
+            let r = Roster {
+                owner,
+                members: vec![s.device.public.clone()],
+                removed: vec![],
+                extra_owners: vec![],
+                recovery_owner: None,
+                meta_rev: 0,
+            };
+            r.publish(&s.dir, &s.device)?;
+            let g = s.cursor(r.clone())?;
+            s.commit(&g)?;
+            r
+        };
+        if !roster.is_owner(&s.device.public) {
+            return Err(Error::Exchange("only an owner may approve devices"));
+        }
+        let member: Public = decode(member_public_json.as_bytes())?;
+        member.recipient()?;
+        if !roster.members.iter().any(|p| p == &member) {
+            roster.members.push(member);
+            roster.validate()?;
+            roster.publish(&s.dir, &s.device)?;
+            let next = s.cursor(roster.clone())?;
+            s.commit(&next)?;
+        }
+        let signed: Signed<Roster> = decode(&read(&roster.path(&s.dir))?)?;
+        roster.verify_signed(&signed, None)?;
+        String::from_utf8(encode(&signed)?).map_err(|_| BAD)
+    }
+
+    /// Verify an owner-signed roster JSON received over a PAKE-protected pairing
+    /// channel, write it into `dir`, and initialize or update the local trust anchor.
+    ///
+    /// # Errors
+    /// Rejects invalid signatures, rollbacks, or rosters that omit this device.
+    pub fn roster_install(
+        &self,
+        id: &Identity,
+        key: &Key,
+        dir: &Path,
+        signed_roster_json: &str,
+    ) -> Result<()> {
+        let lock = self.local_file("exchange-lock", true)?;
+        lock.lock()?;
+        fs::create_dir_all(dir)?;
+        let s = self.session(id, key, dir)?;
+        let signed: Signed<Roster> = decode(signed_roster_json.as_bytes())?;
+        let roster = &signed.body;
+        roster.validate()?;
+        let prev_group = self.group(key)?;
+        roster.verify_signed(&signed, prev_group.as_ref().map(|g| &g.roster))?;
+        if !roster.members.contains(&s.device.public) || !roster.active(&s.device.public) {
+            return Err(Error::Exchange(
+                "roster does not include this device as active",
+            ));
+        }
+        let path = roster.path(&s.dir);
+        let raw = encode(&signed)?;
+        if !path.try_exists()? {
+            publish(&path, &raw)?;
+        }
+        if let Some(prev) = &prev_group
+            && roster.revision() < prev.roster.revision()
+        {
+            return Err(Error::Checkpoint(Checkpoint::Rollback));
+        }
+        let next = s.cursor(roster.clone())?;
+        s.commit(&next)
+    }
+
+    /// Promote an active member (by full 64-hex fingerprint) to co-owner.
+    ///
+    /// # Errors
+    /// Fails if the caller is not an active owner or the target is not active.
+    pub fn owner_promote(
+        &self,
+        id: &Identity,
+        key: &Key,
+        dir: &Path,
+        member_fp: &str,
+    ) -> Result<()> {
+        check_pin(member_fp)?;
+        let lock = self.local_file("exchange-lock", true)?;
+        lock.lock()?;
+        let s = self.session(id, key, dir)?;
+        let group = self.group(key)?.ok_or(MISSING)?;
+        let mut roster = Roster::latest(&s.dir, &group.roster.owner, Some(&group.roster))?;
+        if !roster.is_owner(&s.device.public) {
+            return Err(Error::Exchange("only an owner may promote co-owners"));
+        }
+        let target = roster
+            .members
+            .iter()
+            .find(|p| p.fingerprint().ok().as_deref() == Some(member_fp))
+            .ok_or(Error::Exchange("device is not a member of this group"))?;
+        if !roster.active(target) {
+            return Err(Error::Exchange("cannot promote a revoked device"));
+        }
+        if member_fp == roster.owner || roster.extra_owners.iter().any(|o| o == member_fp) {
+            return Ok(());
+        }
+        roster.extra_owners.push(member_fp.to_owned());
+        roster.meta_rev = roster.meta_rev.saturating_add(1);
+        roster.publish(&s.dir, &s.device)?;
+        let next = s.cursor(roster)?;
+        s.commit(&next)
+    }
+
+    /// Demote a promoted co-owner (by full 64-hex fingerprint).
+    ///
+    /// # Errors
+    /// Fails if the caller is not an active owner or tries to demote the primary owner.
+    pub fn owner_demote(
+        &self,
+        id: &Identity,
+        key: &Key,
+        dir: &Path,
+        member_fp: &str,
+    ) -> Result<()> {
+        check_pin(member_fp)?;
+        let lock = self.local_file("exchange-lock", true)?;
+        lock.lock()?;
+        let s = self.session(id, key, dir)?;
+        let group = self.group(key)?.ok_or(MISSING)?;
+        let mut roster = Roster::latest(&s.dir, &group.roster.owner, Some(&group.roster))?;
+        if !roster.is_owner(&s.device.public) {
+            return Err(Error::Exchange("only an owner may demote co-owners"));
+        }
+        if member_fp == roster.owner {
+            return Err(Error::Exchange("cannot demote the primary group owner"));
+        }
+        let before = roster.extra_owners.len();
+        roster.extra_owners.retain(|o| o != member_fp);
+        if roster.extra_owners.len() == before {
+            return Ok(());
+        }
+        roster.meta_rev = roster.meta_rev.saturating_add(1);
+        roster.publish(&s.dir, &s.device)?;
+        let next = s.cursor(roster)?;
+        s.commit(&next)
+    }
+
+    /// Generate and register an offline Ed25519 recovery-owner backup code on the
+    /// group roster. Returns the hex-encoded secret seed to store offline.
+    ///
+    /// # Errors
+    /// Fails if the caller is not an active owner or randomness is unavailable.
+    pub fn owner_set_recovery_key(&self, id: &Identity, key: &Key, dir: &Path) -> Result<String> {
+        let lock = self.local_file("exchange-lock", true)?;
+        lock.lock()?;
+        let s = self.session(id, key, dir)?;
+        let group = self.group(key)?.ok_or(MISSING)?;
+        let mut roster = Roster::latest(&s.dir, &group.roster.owner, Some(&group.roster))?;
+        if !roster.is_owner(&s.device.public) {
+            return Err(Error::Exchange("only an owner may set the recovery key"));
+        }
+        let seed = Zeroizing::new(random::<32>()?);
+        let signing = SigningKey::from_bytes(&seed);
+        roster.recovery_owner = Some(signing.verifying_key().to_bytes());
+        roster.meta_rev = roster.meta_rev.saturating_add(1);
+        roster.publish(&s.dir, &s.device)?;
+        let next = s.cursor(roster)?;
+        s.commit(&next)?;
+        Ok(hex::encode(*seed))
+    }
+
+    /// Reclaim co-owner authority on this installation using the offline
+    /// recovery-owner backup code (64 hex characters).
+    ///
+    /// # Errors
+    /// Fails if the backup code does not match `recovery_owner` or this device is not active.
+    pub fn owner_reclaim(
+        &self,
+        id: &Identity,
+        key: &Key,
+        dir: &Path,
+        backup_code_hex: &str,
+    ) -> Result<()> {
+        let seed_vec = Zeroizing::new(hex::decode(backup_code_hex.trim()).map_err(|_| BAD)?);
+        let seed: [u8; 32] = seed_vec.as_slice().try_into().map_err(|_| BAD)?;
+        let signing = SigningKey::from_bytes(&seed);
+        let lock = self.local_file("exchange-lock", true)?;
+        lock.lock()?;
+        let s = self.session(id, key, dir)?;
+        let group = self.group(key)?.ok_or(MISSING)?;
+        let mut roster = Roster::latest(&s.dir, &group.roster.owner, Some(&group.roster))?;
+        let Some(expected_pk) = roster.recovery_owner else {
+            return Err(Error::Exchange(
+                "no recovery owner key configured on this group",
+            ));
+        };
+        if signing.verifying_key().to_bytes() != expected_pk {
+            return Err(Error::Exchange("recovery owner backup code does not match"));
+        }
+        if !roster.members.contains(&s.device.public) || !roster.active(&s.device.public) {
+            return Err(Error::Exchange(
+                "this device is not an active member of the group",
+            ));
+        }
+        let own_fp = s.device.public.fingerprint()?;
+        if !roster.extra_owners.iter().any(|o| o == &own_fp) && own_fp != roster.owner {
+            roster.extra_owners.push(own_fp);
+        }
+        roster.meta_rev = roster.meta_rev.saturating_add(1);
+        roster.validate()?;
+        let signature = hex::encode(signing.sign(&encode(&roster)?).to_bytes());
+        let signed = Signed {
+            body: roster.clone(),
+            signature,
+        };
+        publish(&roster.path(&s.dir), &encode(&signed)?)?;
+        let next = s.cursor(roster)?;
+        s.commit(&next)
     }
 }
 

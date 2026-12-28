@@ -2,6 +2,8 @@
 mod cache;
 pub mod exchange;
 mod imports;
+#[cfg(feature = "relay")]
+pub mod relay;
 use aes_gcm::{
     Aes256Gcm, KeyInit,
     aead::{Aead, Payload},

@@ -185,7 +185,7 @@ impl Session<'_> {
             None => Role::Local,
             Some(group) if !group.roster.members.contains(p) => Role::Pending,
             Some(group) if !group.roster.active(p) => Role::Revoked,
-            Some(group) if p == &group.roster.members[0] => Role::Owner,
+            Some(group) if group.roster.is_owner(p) => Role::Owner,
             _ => Role::Member,
         }
     }
@@ -216,8 +216,8 @@ impl Session<'_> {
     }
     pub(super) fn pending(&self, g: &Group) -> Result<String> {
         let r = Roster::latest(&self.dir, &g.roster.owner, Some(&g.roster))?;
-        if r.members[0] != self.device.public {
-            return Err(Error::Exchange("only the owner can review requests"));
+        if !r.is_owner(&self.device.public) {
+            return Err(Error::Exchange("only an owner can review requests"));
         }
         let hash = r.hash()?;
         let suffix = format!("-{hash}.request");
