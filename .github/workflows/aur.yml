@@ -38,7 +38,7 @@ jobs:
     if: inputs.release-tag != ''
     permissions:
       contents: write
-    uses: jmylchreest/gha/.github/workflows/aur.yml@591b20dbfeb4a4bb2e166b43909e2a22187d4177 # v1.2.0
+    uses: jmylchreest/gha/.github/workflows/aur.yml@9828668aeb8b5834e0dc537201049f90b17663f2 # v1.2.1
     with:
       packages: &packages recursh-bin recursh-git recursh-relay-bin
       config: &recipes |
@@ -58,6 +58,7 @@ jobs:
           recursh-git:
             build-system: cargo
             seed: 0.0.6
+            pkgrel: 2
             architectures: [x86_64, aarch64]
           recursh-relay-bin:
             description: Zero-knowledge discovery, blind relay, and optional bounded mailbox server for Recursh
@@ -76,7 +77,7 @@ jobs:
 
   preview:
     if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.release-tag)
-    uses: jmylchreest/gha/.github/workflows/aur.yml@591b20dbfeb4a4bb2e166b43909e2a22187d4177 # v1.2.0
+    uses: jmylchreest/gha/.github/workflows/aur.yml@9828668aeb8b5834e0dc537201049f90b17663f2 # v1.2.1
     with:
       validate: ${{ inputs.validate || 'metadata' }}
       packages: *packages
@@ -87,7 +88,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: read
-    uses: jmylchreest/gha/.github/workflows/aur.yml@591b20dbfeb4a4bb2e166b43909e2a22187d4177 # v1.2.0
+    uses: jmylchreest/gha/.github/workflows/aur.yml@9828668aeb8b5834e0dc537201049f90b17663f2 # v1.2.1
     with:
       packages: recursh-git
       config: *recipes
