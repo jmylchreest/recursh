@@ -8,6 +8,8 @@ mod filter;
 mod import;
 mod matching;
 mod picker;
+#[cfg(feature = "relay")]
+mod relay;
 #[cfg(target_os = "linux")]
 mod secret_service;
 mod setup;
@@ -156,6 +158,12 @@ enum Action {
     /// Manage offline recovery keys and snapshots.
     #[command(subcommand)]
     Recovery(sharing::Recovery),
+    /// Discover peers, pair via PAKE, and sync through a `recursh-relay` server.
+    #[cfg(feature = "relay")]
+    Relay {
+        #[command(subcommand)]
+        command: relay::RelayCommand,
+    },
 }
 #[derive(Args, Default)]
 struct Scope {
@@ -370,6 +378,10 @@ fn dispatch(action: Action, store: &Store, id: &Identity) -> Result<()> {
     let mut out = io::stdout();
     match action {
         Action::Import(opts) => return opts.run(store, id, &cached(id)?),
+        #[cfg(feature = "relay")]
+        Action::Relay { command } => {
+            return relay::run(command, store, id, &cached(id)?);
+        }
         Action::Lock => {
             store.set_active(id, false)?;
             if !id.system() && id.active() && credentials::forget(&id.account()).is_err() {

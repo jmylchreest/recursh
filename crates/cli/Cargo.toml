@@ -13,6 +13,7 @@ zsh = []
 bash = []
 fish = []
 powershell = []
+relay = ["recursh-store/relay", "dep:recursh-relay-proto", "dep:tokio"]
 
 [dependencies]
 tempfile.workspace = true
@@ -28,6 +29,8 @@ unicode-segmentation = "=1.14.0"
 unicode-width = "=0.2.3"
 recursh-core.workspace = true
 recursh-store.workspace = true
+recursh-relay-proto = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
 anyhow = "=1.0.105"
 clap = { version = "=4.6.10", features = ["derive"] }
 crossterm = "=0.29.0"

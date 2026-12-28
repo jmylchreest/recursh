@@ -40,7 +40,7 @@ jobs:
       contents: write
     uses: jmylchreest/gha/.github/workflows/aur.yml@5e48ba12bfd26401db53cb1abd49aca7ebccc515 # v1.1.0
     with:
-      packages: &packages recursh-bin recursh-git
+      packages: &packages recursh-bin recursh-git recursh-relay-bin
       config: &recipes |
         defaults:
           description: Encrypted shell history with interactive search and optional sharing across devices
@@ -59,6 +59,12 @@ jobs:
             build-system: cargo
             seed: 0.0.6
             architectures: [x86_64, aarch64]
+          recursh-relay-bin:
+            description: Zero-knowledge discovery, blind relay, and optional bounded mailbox server for Recursh
+            options: ['!strip', '!debug']
+            optdepends: []
+            archive: recursh-relay-{arch}-unknown-linux-gnu.tar.xz
+            doc-name: recursh-relay
       tag: ${{ inputs.release-tag }}
       publish: true
       environment: aur
