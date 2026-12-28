@@ -87,7 +87,7 @@ recursh search 'git @laptop !fetch'
 recursh status --verbose
 ```
 
-Start a command with a space to skip capture. In Zsh or Bash, set `RECURSH_PRIVATE=1` to pause capture and `unset RECURSH_PRIVATE` to resume. In Fish, use `set -g RECURSH_PRIVATE 1` and `set -e RECURSH_PRIVATE`. Secret detection can miss credentials. Your shell may still write its own history.
+Recursh records commands that start with a space. In Zsh or Bash, set `RECURSH_PRIVATE=1` to pause capture and `unset RECURSH_PRIVATE` to resume. In Fish, use `set -g RECURSH_PRIVATE 1` and `set -e RECURSH_PRIVATE`. Secret detection can miss credentials. Your shell may still write its own history, and its own space exclusion does not apply to Recursh.
 
 ## Sync across multiple machines (Quickstart)
 
