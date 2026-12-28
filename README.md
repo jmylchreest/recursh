@@ -94,6 +94,6 @@ Start a command with a space to skip capture. In Zsh or Bash, set `RECURSH_PRIVA
 - [Settings, filters and imports](docs/local.md)
 - [Pairing, sync and recovery](docs/sharing.md)
 - [Security and limitations](docs/security.md)
-- [Contributing](CONTRIBUTING.md), [roadmap](TODO/README.md) and [changes](CHANGELOG.md)
+- [Contributing](CONTRIBUTING.md), [open issues](https://github.com/jmylchreest/recursh/issues) and [changes](CHANGELOG.md)
 
 [MIT licence](LICENSE) © 2026 John Mylchreest

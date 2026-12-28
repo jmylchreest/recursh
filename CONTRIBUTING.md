@@ -48,7 +48,7 @@ Keep shell behaviour, history privacy and device permissions in Recursh. Never i
 - Run `./dev check`. For dependency changes also run `cargo deny --locked check`. For shell changes run `./dev shells`.
 - Update the relevant guide and [changelog](CHANGELOG.md). Keep private history, credentials and raw scanner reports out of commits and issues.
 
-See the [roadmap](TODO/README.md), [acceptance cases](docs/plan.md), [storage formats](docs/formats.md) and [benchmarks](docs/measurements.md).
+See the [open issues](https://github.com/jmylchreest/recursh/issues), [acceptance cases](docs/plan.md), [storage formats](docs/formats.md) and [benchmarks](docs/measurements.md).
 
 ## Releases
 
