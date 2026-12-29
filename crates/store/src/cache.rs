@@ -75,6 +75,12 @@ impl Pages<'_> {
     }
 }
 
+enum BlockRead {
+    Cached(u64),
+    Decoded,
+    Overlap,
+}
+
 impl Store {
     pub(super) fn cached_imports(&self, id: &Identity, key: &Key, root: &Path) -> Result<History> {
         let source = self.import_bytes()?;
@@ -143,12 +149,12 @@ impl Store {
         aad: &[u8],
         decode: &dyn Fn() -> Result<Vec<Event>>,
         history: &mut History,
-    ) -> Result<Option<u64>> {
+    ) -> Result<BlockRead> {
         let name = format!("{start}.block");
         if let Some(data) = cache.and_then(|c| load(c, &name, key, aad))
             && history.reopen(id.writer(), &data)?
         {
-            return Ok(Some(data.len() as u64 + 28));
+            return Ok(BlockRead::Cached(data.len() as u64 + 28));
         }
         let events = decode()?;
         if let Some(cache) = cache
@@ -162,11 +168,15 @@ impl Store {
                 let _ = cache.replace(&name, &sealed);
             }
         } else {
+            let expected = history.len() + events.len();
             for e in events {
                 history.insert(e)?;
             }
+            if history.len() != expected {
+                return Ok(BlockRead::Overlap);
+            }
         }
-        Ok(None)
+        Ok(BlockRead::Decoded)
     }
     fn journal_blocks(
         &self,

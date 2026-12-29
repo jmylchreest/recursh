@@ -156,6 +156,8 @@ For the picker comparison we ran the same harness before and after the ranking c
 | `project1234` | 7.9–9.8 ms | 3.8–4.4 ms |
 | `gco` | 26.5–30.7 ms | 24.7–27.7 ms |
 
+In one additional pair with a million executions the median for `git @host3 exit:1` fell from 409 to 54 ms and `project1234` from 87 to 42 ms. Broad queries remained expensive. The median for `git` went from 569 to 528 ms. Other work ran concurrently, so small differences are inconclusive.
+
 For short filtered queries the picker checks packed metadata before fuzzy matching. Balanced and frequency ranking reuse at most 16,384 eligible executions from the counting pass. Beyond that threshold they rescan for ranking, keeping the full count and all eligible candidates. No result list survives a query or change of scope.
 
 ## Directory sync batch sizes
