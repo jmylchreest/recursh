@@ -38,7 +38,7 @@ Choose **F2 → Search → Fuzzy ranking** and press Enter to save and reorder t
 
 | Ranking | How fuzzy matches are ordered |
 | --- | --- |
-| `balanced` (picker default) | Exact commands first. Whole words score 50, substrings 35 and scattered matches up to 15. Recency adds up to 30 points and halves every 24 hours. Frequency adds up to 15 points logarithmically, capped at 256 runs. The current directory adds 5. |
+| `balanced` (picker default) | Exact commands first. Whole words score 50, substrings 35 and scattered matches up to 15. An exact, case-sensitive prefix adds 6. Recency adds up to 30 points and halves every 24 hours. Frequency adds up to 15 points logarithmically, capped at 256 runs. The current directory adds 5. |
 | `recent` | Newest execution first, including scattered matches. |
 | `frequency` | Most executions of the same command text in scope, then newest. |
 | `relevance` | Original fuzzy order. Exact commands first, then fewer scattered fragments, smaller gaps, matching case, earlier positions and finally recency. |

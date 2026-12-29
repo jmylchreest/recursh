@@ -1,5 +1,6 @@
 //! Local v1 journal. Only bytes below the authenticated commit offset are visible.
 mod cache;
+pub use cache::RecentQuery;
 pub mod exchange;
 mod imports;
 #[cfg(feature = "relay")]

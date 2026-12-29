@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used)]
-use recursh_core::{Error, Event, History, display};
+use recursh_core::{CandidateSet, Error, Event, History, display};
 
 fn row(writer: &str, id: &str, start_us: i64, exit: i32) -> Event {
     Event {
@@ -247,7 +247,27 @@ fn prefix_stream_preserves_executions_and_pending_rows() -> Result<(), Error> {
         assert_eq!(stamps, (1..=count).collect::<Vec<_>>());
         if count == 2 {
             h.insert(row("b", "1", 3, 0))?;
+            let mut other = row("b", "2", 4, 0);
+            other.command = "git status".into();
+            h.insert(other)?;
         }
     }
+    Ok(())
+}
+
+#[test]
+fn fuzzy_stream_narrows_sealed_rows_with_live_inserts() -> Result<(), Error> {
+    let mut history = History::default();
+    let mut other = row("a", "2", 2, 0);
+    other.command = "git status".into();
+    history.block(&[row("a", "1", 1, 0), other])?;
+    history.insert(row("b", "1", 3, 0))?;
+    let mut stamps = Vec::new();
+    history.refine(&mut CandidateSet::default(), "kctl", |e| {
+        stamps.push(e.start_us);
+        true
+    })?;
+    stamps.sort_unstable();
+    assert_eq!(stamps, [1, 3]);
     Ok(())
 }

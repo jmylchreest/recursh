@@ -17,6 +17,7 @@ fn load(cache: &Store, name: &str, key: &Key, aad: &[u8]) -> Option<Zeroizing<Ve
     open(key, aad, &buf).ok()
 }
 mod directory;
+pub use directory::RecentQuery;
 mod prefix;
 
 // Each page authenticates its source, ordinal and whether a successor is required.
@@ -72,6 +73,12 @@ impl Pages<'_> {
         }
         Ok(())
     }
+}
+
+enum BlockRead {
+    Cached(u64),
+    Decoded,
+    Overlap,
 }
 
 impl Store {
@@ -130,30 +137,46 @@ impl Store {
         // The authenticated domain below, not the directory, selects the format.
         let cache = Self::new(root.join("timeline-v1").join(id.writer())).ok();
         self.journal_blocks(id, key, end, |start, aad, decode| {
-            let name = format!("{start}.block");
-            if let Some(data) = cache.as_ref().and_then(|c| load(c, &name, key, aad))
-                && history.reopen(id.writer(), &data)?
-            {
-                return Ok(());
-            }
-            let events = decode()?;
-            if let Some(cache) = &cache
-                && events.len() >= 128
-            {
-                let _ = prefix::save(cache, key, &format!("{start}.prefix"), aad, &events);
-                if let Some(data) = history.block(&events)?
-                    && data.len() as u64 + 28 <= MAX_BYTES
-                    && let Ok(sealed) = seal(key, aad, &data)
-                {
-                    let _ = cache.replace(&name, &sealed);
-                }
-            } else {
-                for e in events {
-                    history.insert(e)?;
-                }
-            }
-            Ok(())
+            Self::load_block(cache.as_ref(), id, key, start, aad, decode, history).map(drop)
         })
+    }
+
+    fn load_block(
+        cache: Option<&Self>,
+        id: &Identity,
+        key: &Key,
+        start: u64,
+        aad: &[u8],
+        decode: &dyn Fn() -> Result<Vec<Event>>,
+        history: &mut History,
+    ) -> Result<BlockRead> {
+        let name = format!("{start}.block");
+        if let Some(data) = cache.and_then(|c| load(c, &name, key, aad))
+            && history.reopen(id.writer(), &data)?
+        {
+            return Ok(BlockRead::Cached(data.len() as u64 + 28));
+        }
+        let events = decode()?;
+        if let Some(cache) = cache
+            && events.len() >= 128
+        {
+            let _ = prefix::save(cache, key, &format!("{start}.prefix"), aad, &events);
+            if let Some(data) = history.block(&events)?
+                && data.len() as u64 + 28 <= MAX_BYTES
+                && let Ok(sealed) = seal(key, aad, &data)
+            {
+                let _ = cache.replace(&name, &sealed);
+            }
+        } else {
+            let expected = history.len() + events.len();
+            for e in events {
+                history.insert(e)?;
+            }
+            if history.len() != expected {
+                return Ok(BlockRead::Overlap);
+            }
+        }
+        Ok(BlockRead::Decoded)
     }
     fn journal_blocks(
         &self,

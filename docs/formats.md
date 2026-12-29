@@ -24,6 +24,14 @@ Binary v4 replaces each legacy block at the same path on the next successful cac
 
 Each block contains an Indicis segment, a UTF-8 string dictionary and 43-byte rows. Opening a block validates the dictionary boundaries and row references and indexes execution IDs by writer. Text searches resolve metadata for result keys. Filters can read candidate metadata before repeated commands are collapsed. The picker still scans committed ciphertext and loads the packed blocks into memory. No search process stays alive after it exits.
 
+Indicis 0.3 can [repack large groups of segments](https://github.com/jmylchreest/indicis/blob/f79ca1394fc9d8c2e9e6593c0a0e9479989a6b07/docs/segments.md#reopen-independent-blocks). Recursh opens at most 256 disjoint segments per group to reuse their indexes. Recent searches can skip groups whose newest execution is strictly older than the last result on a full page. Equal timestamps still require comparing writer and event IDs.
+
+For local journals of at least 1 MiB, `recursh history` and noninteractive literal searches can load one candidate block at a time. Recursh still scans and hashes every committed frame. An encrypted `timeline.dir` binds each block's newest timestamp and trigram Bloom filter to the writer, committed length and source hashes. A negative filter result skips the block. Indicis checks positive matches and Recursh applies execution filters before collapsing duplicate commands.
+
+An encrypted `timeline.fixed` caches the directory for all blocks except the last, plus sorted eight-byte fingerprints of execution IDs. When a capture changes only the last block, Recursh checks its IDs against those fingerprints. A possible overlap, missing cache or changed earlier block triggers full identity validation. Both files are disposable. Imported, restored and shared histories still use the full merge, as do the interactive picker and fuzzy ranking.
+
+Prefix and fresh fuzzy searches can stream candidates from indexed groups while checking pending commands separately. Unindexed imports still use a row scan. Recursh keeps the merge in memory. Indicis deep pagination can write command text to temporary files, and the picker needs all eligible executions for frequency ranking.
+
 ## Journal writes
 
 Each frame contains a length, random nonce and AES-256-GCM ciphertext bound to its offset. A writer takes a bounded lock, rechecks the installation and lock generation, syncs the frame, then replaces and syncs the authenticated commit offset.

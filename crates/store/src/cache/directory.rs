@@ -3,15 +3,14 @@
 //! The authoritative journal is still scanned and hashed into each block's
 //! authentication tag on open, so a corrupt committed journal always fails.
 //! Unlike the eager loader, block payloads (`{start}.block`) are decrypted and
-//! deserialized only when a query needs them, newest first, under a byte budget.
+//! deserialized only when a query needs them, newest first, one block at a time.
+use super::{BlockRead, Error, History, MAX_BYTES, seal};
 use super::{Digest, Event, Identity, JournalBlock, Key, Result, Sha256, Store, load};
-#[cfg(test)]
-use super::{Error, History, MAX_BYTES, seal};
+use recursh_core::EventRef;
 use std::{
     collections::HashMap,
     io::{Seek, SeekFrom},
 };
-#[cfg(test)]
 use std::{collections::HashSet, path::Path};
 
 const DIR_FILE: &str = "timeline.dir";
@@ -49,7 +48,6 @@ fn trigram_hashes(bytes: [u8; 3]) -> (usize, usize) {
 }
 
 impl BlockSummary {
-    #[cfg(test)]
     fn insert_command(&mut self, command: &str) {
         for window in command.as_bytes().windows(3) {
             let (h1, h2) = trigram_hashes([window[0], window[1], window[2]]);
@@ -92,19 +90,15 @@ pub struct BlockEntry {
     pub summary: BlockSummary,
 }
 
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LoadStats {
-    pub blocks_total: usize,
     pub blocks_opened: usize,
     pub bytes_decrypted: u64,
     pub pruned_blocks: usize,
     pub skipped_by_summary: usize,
-    pub directory_hit: bool,
     pub fell_back_to_journal: usize,
 }
 
-#[cfg(test)]
 /// On-demand reader backed by an authenticated per-writer block directory.
 pub struct BlockDirectory<'a> {
     store: &'a Store,
@@ -113,9 +107,7 @@ pub struct BlockDirectory<'a> {
     key: &'a Key,
     end: u64,
     entries: Vec<BlockEntry>,
-    opened: HashMap<u64, History>,
-    bytes_loaded: u64,
-    pub directory_hit: bool,
+    rebuilt: Option<History>,
 }
 
 fn dir_aad(writer: &str, end: u64, blocks: &[(u64, u64, [u8; 32])]) -> [u8; 32] {
@@ -131,7 +123,6 @@ fn dir_aad(writer: &str, end: u64, blocks: &[(u64, u64, [u8; 32])]) -> [u8; 32] 
     h.finalize().into()
 }
 
-#[cfg(test)]
 fn encode_dir(entries: &[BlockEntry]) -> Vec<u8> {
     let mut out = Vec::with_capacity(5 + entries.len() * ENTRY_BYTES);
     out.push(DIR_VERSION);
@@ -183,10 +174,89 @@ fn decode_dir(bytes: &[u8], expected: &[(u64, u64, [u8; 32])]) -> Option<Vec<Blo
     Some(entries)
 }
 
-#[cfg(test)]
+type Tag = (u64, u64, [u8; 32]);
+impl BlockEntry {
+    fn summarize(history: &History, before: usize, (start, len, tag): Tag) -> Result<Self> {
+        let added = history.len() - before;
+        let mut newest = i64::MIN;
+        let mut summary = BlockSummary::default();
+        for e in history.candidates().rev().take(added) {
+            newest = newest.max(e.start_us);
+            summary.insert_command(e.command);
+        }
+        let count = u32::try_from(added).map_err(|_| Error::Invalid)?;
+        Ok(Self {
+            start,
+            len,
+            newest,
+            count,
+            aad: tag,
+            summary,
+        })
+    }
+}
+
+const PREFIX_FILE: &str = "timeline.fixed";
+
+fn fixed_aad(writer: &str, end: u64, blocks: &[Tag]) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(b"recursh-fixed-blocks-v1")
+        .chain_update(dir_aad(writer, end, blocks))
+        .finalize()
+        .into()
+}
+
+fn fingerprint(id: &str) -> [u8; 8] {
+    let mut bytes = [0; 8];
+    bytes.copy_from_slice(&Sha256::digest(id.as_bytes())[..8]);
+    bytes
+}
+
+// Only the last block normally changes after capture. Fingerprint hits
+// (including collisions) require the full cross-block identity check.
+fn save_fixed(cache: &Store, key: &Key, aad: &[u8], entries: &[BlockEntry], history: &History) {
+    if 5 + entries.len() as u64 * ENTRY_BYTES as u64 + history.len() as u64 * 8 + 28 > MAX_BYTES {
+        return;
+    }
+    let mut ids = zeroize::Zeroizing::new(
+        history
+            .candidates()
+            .map(|e| fingerprint(e.id))
+            .collect::<Vec<_>>(),
+    );
+    ids.sort_unstable();
+    let mut bytes = zeroize::Zeroizing::new(encode_dir(entries));
+    bytes.extend_from_slice(ids.as_flattened());
+    if let Ok(data) = seal(key, aad, &bytes) {
+        let _ = cache.replace(PREFIX_FILE, &data);
+    }
+}
+
+fn load_fixed(
+    cache: &Store,
+    key: &Key,
+    aad: &[u8],
+    blocks: &[Tag],
+    tail: &History,
+) -> Option<Vec<BlockEntry>> {
+    let data = load(cache, PREFIX_FILE, key, aad)?;
+    let (dir, ids) = data.split_at_checked(5 + blocks.len() * ENTRY_BYTES)?;
+    let entries = decode_dir(dir, blocks)?;
+    let (keys, rest) = ids.as_chunks::<8>();
+    if !rest.is_empty()
+        || keys.len() != entries.iter().map(|e| e.count as usize).sum::<usize>()
+        || tail
+            .candidates()
+            .any(|e| keys.binary_search(&fingerprint(e.id)).is_ok())
+    {
+        return None;
+    }
+    Some(entries)
+}
+
 impl<'a> BlockDirectory<'a> {
     /// Authenticate the committed journal and load (or rebuild) the encrypted
-    /// block directory without opening block payloads.
+    /// block directory. Exact hits leave all block payloads unopened.
     ///
     /// # Errors
     /// Fails if the journal cannot be verified or is corrupt.
@@ -198,23 +268,7 @@ impl<'a> BlockDirectory<'a> {
         root: &Path,
     ) -> Result<Self> {
         let cache = Store::new(root.join("timeline-v1").join(id.writer())).ok();
-        let mut raw_blocks = Vec::new();
-        store.journal_blocks(id, key, end, |start, aad, _| {
-            let mut tag = [0u8; 32];
-            tag.copy_from_slice(aad);
-            raw_blocks.push((start, 0u64, tag));
-            Ok(())
-        })?;
-        // Compute each block's ciphertext length from adjacent start offsets.
-        for i in 0..raw_blocks.len() {
-            let next = if i + 1 < raw_blocks.len() {
-                raw_blocks[i + 1].0
-            } else {
-                end
-            };
-            raw_blocks[i].1 = next.saturating_sub(raw_blocks[i].0);
-        }
-
+        let raw_blocks = store.block_tags(id, key, end)?;
         let aad = dir_aad(id.writer(), end, &raw_blocks);
         if let Some(cached) = cache.as_ref().and_then(|c| load(c, DIR_FILE, key, &aad))
             && let Some(mut entries) = decode_dir(&cached, &raw_blocks)
@@ -229,56 +283,62 @@ impl<'a> BlockDirectory<'a> {
                 key,
                 end,
                 entries,
-                opened: HashMap::new(),
-                bytes_loaded: 0,
-                directory_hit: true,
+                rebuilt: None,
             });
         }
 
-        // Directory miss or invalid: build metadata from block caches or the
-        // authoritative journal, persist the directory, and start with no
-        // block payloads retained in memory.
+        let mut history = History::default();
         let mut entries = Vec::with_capacity(raw_blocks.len());
-        for (start, len, tag) in raw_blocks {
-            let name = format!("{start}.block");
-            let mut temp = History::default();
-            let loaded = cache
-                .as_ref()
-                .and_then(|c| load(c, &name, key, &tag))
-                .and_then(|data| temp.reopen(id.writer(), &data).ok().filter(|&ok| ok))
-                .is_some();
-            if !loaded {
-                let events = decode_single_block(store, id, key, start, start + len)?;
-                if let Some(cache) = &cache
-                    && events.len() >= 128
-                    && let Some(data) = temp.block(&events)?
-                    && data.len() as u64 + 28 <= MAX_BYTES
-                    && let Ok(sealed) = seal(key, &tag, &data)
-                {
-                    let _ = cache.replace(&name, &sealed);
-                } else {
-                    for e in events {
-                        temp.insert(e)?;
-                    }
+        let mut reused = false;
+        // An identical repeated key is a no-op in a merged history. Opening
+        // such blocks independently would expose the same execution twice.
+        let disjoint = std::cell::Cell::new(true);
+        let append = |history: &mut History, (start, len, tag): Tag| -> Result<BlockEntry> {
+            let before = history.len();
+            let source = Store::load_block(
+                cache.as_ref(),
+                id,
+                key,
+                start,
+                &tag,
+                &|| decode_checked(store, id, key, start, len, &tag),
+                history,
+            )?;
+            if matches!(source, BlockRead::Overlap) {
+                disjoint.set(false);
+            }
+            BlockEntry::summarize(history, before, (start, len, tag))
+        };
+        if let Some((&last, fixed)) = raw_blocks.split_last() {
+            let prefix = fixed_aad(id.writer(), last.0, fixed);
+            if !fixed.is_empty()
+                && let Some(cache) = &cache
+                && cache.0.join(PREFIX_FILE).exists()
+            {
+                let mut tail = History::default();
+                let entry = append(&mut tail, last)?;
+                if let Some(mut previous) = load_fixed(cache, key, &prefix, fixed, &tail) {
+                    previous.push(entry);
+                    entries = previous;
+                    reused = true;
                 }
             }
-            let mut newest = i64::MIN;
-            let mut summary = BlockSummary::default();
-            for e in temp.events() {
-                newest = newest.max(e.start_us);
-                summary.insert_command(e.command);
+            if !reused {
+                for &tag in fixed {
+                    entries.push(append(&mut history, tag)?);
+                }
+                if disjoint.get()
+                    && !fixed.is_empty()
+                    && let Some(cache) = &cache
+                {
+                    save_fixed(cache, key, &prefix, &entries, &history);
+                }
+                entries.push(append(&mut history, last)?);
             }
-            let count = u32::try_from(temp.len()).map_err(|_| Error::Invalid)?;
-            entries.push(BlockEntry {
-                start,
-                len,
-                newest,
-                count,
-                aad: tag,
-                summary,
-            });
         }
-        if let Some(cache) = &cache {
+        if disjoint.get()
+            && let Some(cache) = &cache
+        {
             let encoded = encode_dir(&entries);
             if encoded.len() as u64 + 28 <= MAX_BYTES
                 && let Ok(sealed) = seal(key, &aad, &encoded)
@@ -295,109 +355,67 @@ impl<'a> BlockDirectory<'a> {
             key,
             end,
             entries,
-            opened: HashMap::new(),
-            bytes_loaded: 0,
-            directory_hit: false,
+            rebuilt: (!reused).then_some(history),
         })
     }
 
     /// Return the total number of blocks tracked by the directory.
     #[must_use]
+    #[cfg(test)]
     pub const fn block_count(&self) -> usize {
         self.entries.len()
     }
 
     /// Query newest-first, opening candidate blocks on demand until strictly
-    /// older blocks can be pruned or the byte budget is reached.
+    /// older blocks can be pruned by timestamp.
     ///
     /// # Errors
     /// Fails if a block cannot be verified or decoded.
     pub fn select(
-        &mut self,
+        &self,
         text: &str,
         limit: usize,
         distinct: bool,
-        byte_budget: u64,
-        eligible: impl Fn(&Event) -> bool,
+        eligible: impl Fn(&EventRef<'_>) -> bool,
     ) -> Result<(Vec<Event>, LoadStats)> {
-        let mut stats = LoadStats {
-            blocks_total: self.entries.len(),
-            directory_hit: self.directory_hit,
-            ..LoadStats::default()
-        };
+        let mut stats = LoadStats::default();
         if limit == 0 || self.entries.is_empty() {
             return Ok((Vec::new(), stats));
         }
 
+        let search = |history: &History| -> Result<Vec<Event>> {
+            Ok(history
+                .recent(text, limit, distinct, &eligible)?
+                .into_iter()
+                .map(owned)
+                .collect())
+        };
+        if let Some(history) = &self.rebuilt {
+            return Ok((search(history)?, stats));
+        }
         let mut best: Vec<Event> = Vec::new();
-        for idx in 0..self.entries.len() {
-            let entry = &self.entries[idx];
+        for (idx, entry) in self.entries.iter().enumerate() {
             if best.len() == limit && best.last().is_some_and(|e| e.start_us > entry.newest) {
                 stats.pruned_blocks = self.entries.len() - idx;
                 break;
             }
-            if !text.is_empty() && !entry.summary.may_contain(text) {
+            if entry.count == 0 || (!text.is_empty() && !entry.summary.may_contain(text)) {
                 stats.skipped_by_summary += 1;
                 continue;
             }
-            let entry = entry.clone();
-            if !self.opened.contains_key(&entry.start) {
-                // Always allow at least one block when a budget is set so the
-                // caller can still inspect the newest history.
-                if byte_budget > 0 && self.bytes_loaded > 0 && self.bytes_loaded >= byte_budget {
-                    stats.pruned_blocks = self.entries.len() - idx;
-                    break;
-                }
-                let (history, decrypted, fallback) = self.open_block(&entry)?;
-                self.bytes_loaded += decrypted;
-                stats.bytes_decrypted += decrypted;
-                stats.blocks_opened += 1;
-                stats.fell_back_to_journal += usize::from(fallback);
-                self.opened.insert(entry.start, history);
-            }
-            let Some(history) = self.opened.get(&entry.start) else {
-                continue;
-            };
-            let hits = history.recent(text, limit, distinct, |e| {
-                let owned = Event {
-                    writer: e.writer.to_owned(),
-                    id: e.id.to_owned(),
-                    command: e.command.to_owned(),
-                    host: e.host.to_owned(),
-                    user: e.user.map(str::to_owned),
-                    session: e.session.to_owned(),
-                    shell: e.shell.to_owned(),
-                    version: e.version.to_owned(),
-                    executable: e.executable.to_owned(),
-                    logical: e.logical.to_owned(),
-                    physical: e.physical.map(str::to_owned),
-                    start_us: e.start_us,
-                    duration_us: e.duration_us,
-                    exit: e.exit,
-                };
-                eligible(&owned)
-            })?;
+            let (history, decrypted, fallback) = self.open_block(entry)?;
+            stats.bytes_decrypted += decrypted;
+            stats.blocks_opened += 1;
+            stats.fell_back_to_journal += usize::from(fallback);
+            let hits = search(&history)?;
             if hits.is_empty() {
                 continue;
             }
-            for e in hits {
-                best.push(Event {
-                    writer: e.writer.to_owned(),
-                    id: e.id.to_owned(),
-                    command: e.command.to_owned(),
-                    host: e.host.to_owned(),
-                    user: e.user.map(str::to_owned),
-                    session: e.session.to_owned(),
-                    shell: e.shell.to_owned(),
-                    version: e.version.to_owned(),
-                    executable: e.executable.to_owned(),
-                    logical: e.logical.to_owned(),
-                    physical: e.physical.map(str::to_owned),
-                    start_us: e.start_us,
-                    duration_us: e.duration_us,
-                    exit: e.exit,
-                });
+            if best.is_empty() {
+                best = hits;
+                continue;
             }
+            best.extend(hits);
             best.sort_unstable_by(|a, b| {
                 b.start_us
                     .cmp(&a.start_us)
@@ -406,36 +424,45 @@ impl<'a> BlockDirectory<'a> {
             });
             if distinct {
                 let mut seen = HashSet::new();
-                best.retain(|e| seen.insert(e.command.clone()));
+                let keep: Vec<_> = best
+                    .iter()
+                    .map(|e| seen.insert(e.command.as_str()))
+                    .collect();
+                let mut keep = keep.into_iter();
+                best.retain(|_| keep.next() == Some(true));
             }
             best.truncate(limit);
+        }
+        if stats.blocks_opened == 0 {
+            History::validate_literal(text, limit)?;
         }
         Ok((best, stats))
     }
 
     fn open_block(&self, entry: &BlockEntry) -> Result<(History, u64, bool)> {
-        let name = format!("{}.block", entry.start);
         let mut history = History::default();
-        if let Some(cache) = &self.cache
-            && let Ok(file) = cache.local_file(&name, false)
-            && let Ok(meta) = file.metadata()
-            && meta.len() <= MAX_BYTES
-            && let Some(data) = load(cache, &name, self.key, &entry.aad)
-            && history.reopen(self.id.writer(), &data)?
-        {
-            return Ok((history, meta.len(), false));
-        }
-        let events = decode_single_block(
-            self.store,
+        let source = Store::load_block(
+            self.cache.as_ref(),
             self.id,
             self.key,
             entry.start,
-            (entry.start + entry.len).min(self.end),
+            &entry.aad,
+            &|| {
+                decode_checked(
+                    self.store,
+                    self.id,
+                    self.key,
+                    entry.start,
+                    entry.len,
+                    &entry.aad,
+                )
+            },
+            &mut history,
         )?;
-        for e in events {
-            history.insert(e)?;
+        match source {
+            BlockRead::Cached(bytes) => Ok((history, bytes, false)),
+            BlockRead::Decoded | BlockRead::Overlap => Ok((history, entry.len, true)),
         }
-        Ok((history, entry.len, true))
     }
 
     /// Visit prefix candidates for shell autocompletion, skipping blocks
@@ -443,12 +470,9 @@ impl<'a> BlockDirectory<'a> {
     ///
     /// # Errors
     /// Fails if a candidate block cannot be verified or decoded.
+    #[cfg(test)]
     pub fn visit_prefix(&self, prefix: &str, mut emit: impl FnMut(&str, i64)) -> Result<LoadStats> {
-        let mut stats = LoadStats {
-            blocks_total: self.entries.len(),
-            directory_hit: self.directory_hit,
-            ..LoadStats::default()
-        };
+        let mut stats = LoadStats::default();
         for entry in &self.entries {
             if !entry.summary.may_contain(prefix) {
                 stats.skipped_by_summary += 1;
@@ -470,10 +494,90 @@ impl<'a> BlockDirectory<'a> {
     }
 
     /// Expose the authenticated end offset this directory covers.
-    #[cfg(test)]
     #[must_use]
+    #[cfg(test)]
     pub const fn end(&self) -> u64 {
         self.end
+    }
+}
+
+fn owned(e: EventRef<'_>) -> Event {
+    Event {
+        writer: e.writer.into(),
+        id: e.id.into(),
+        command: e.command.into(),
+        host: e.host.into(),
+        user: e.user.map(str::to_owned),
+        session: e.session.into(),
+        shell: e.shell.into(),
+        version: e.version.into(),
+        executable: e.executable.into(),
+        logical: e.logical.into(),
+        physical: e.physical.map(str::to_owned),
+        start_us: e.start_us,
+        duration_us: e.duration_us,
+        exit: e.exit,
+    }
+}
+
+/// A most-recent literal search over the local journal.
+#[derive(Clone, Copy)]
+pub struct RecentQuery<'a> {
+    pub text: &'a str,
+    pub limit: usize,
+    pub distinct: bool,
+}
+
+impl Store {
+    pub(super) fn block_tags(
+        &self,
+        id: &Identity,
+        key: &Key,
+        end: u64,
+    ) -> Result<Vec<(u64, u64, [u8; 32])>> {
+        let mut blocks = Vec::new();
+        self.journal_blocks(id, key, end, |start, aad, _| {
+            let mut tag = [0; 32];
+            tag.copy_from_slice(aad);
+            blocks.push((start, 0, tag));
+            Ok(())
+        })?;
+        let mut next = end;
+        for (start, len, _) in blocks.iter_mut().rev() {
+            *len = next - *start;
+            next = *start;
+        }
+        Ok(blocks)
+    }
+
+    /// Returns None for small journals, a changed snapshot or additional local sources.
+    /// # Errors
+    /// Rejects damaged journals and changes to the installation during search.
+    pub fn local_recent(
+        &self,
+        id: &Identity,
+        key: &Key,
+        root: &Path,
+        query: RecentQuery<'_>,
+        eligible: impl Fn(&EventRef<'_>) -> bool,
+    ) -> Result<Option<Vec<Event>>> {
+        self.validate(id)?;
+        let other_sources = || -> Result<bool> {
+            Ok(self.import_stamp()?.is_some() || self.0.join("restored").try_exists()?)
+        };
+        if other_sources()? {
+            return Ok(None);
+        }
+        let end = self.end(key)?;
+        // Small journals typically fit in a single block. The regular loader can
+        // search it directly without a directory read or a second pass.
+        if end < 1024 * 1024 {
+            return Ok(None);
+        }
+        let directory = BlockDirectory::open(self, id, key, end, root)?;
+        let (rows, _) = directory.select(query.text, query.limit, query.distinct, eligible)?;
+        self.validate(id)?;
+        Ok((self.end(key)? == directory.end && !other_sources()?).then_some(rows))
     }
 }
 
@@ -490,18 +594,24 @@ pub(super) fn load_summaries(
     Some(entries.into_iter().map(|e| (e.start, e.summary)).collect())
 }
 
-pub(super) fn decode_single_block(
+pub(super) fn decode_checked(
     store: &Store,
     id: &Identity,
     key: &Key,
     start: u64,
-    block_end: u64,
+    len: u64,
+    tag: &[u8; 32],
 ) -> Result<Vec<Event>> {
     let mut file = store.local_file("journal", false)?;
     file.seek(SeekFrom::Start(start))?;
     let mut block = JournalBlock::default();
     let mut reader = std::io::BufReader::with_capacity(128 * 1024, file);
-    block.read(&mut reader, start, block_end)?;
+    let end = start + len;
+    let read_end = block.read(&mut reader, start, end)?;
+    block.authenticate_source(id);
+    if read_end != end || &block.aad != tag {
+        return Err(Error::Changed);
+    }
     block.decode(id, key)
 }
 
@@ -527,13 +637,13 @@ mod tests {
         // First open builds cache & directory.
         let eager = LiveHistory::cached(&store, &id, &key, None, Some(cache_root.clone()))?;
         let dir = BlockDirectory::open(&store, &id, &key, end, &cache_root)?;
-        assert!(!dir.directory_hit);
+        assert!(dir.rebuilt.is_some());
         assert_eq!(dir.block_count(), 3);
         assert_eq!(dir.end(), end);
 
         // Second open hits the encrypted directory.
-        let mut dir = BlockDirectory::open(&store, &id, &key, end, &cache_root)?;
-        assert!(dir.directory_hit);
+        let dir = BlockDirectory::open(&store, &id, &key, end, &cache_root)?;
+        assert!(dir.rebuilt.is_none());
 
         for (query, distinct) in [
             ("", true),
@@ -542,36 +652,31 @@ mod tests {
             ("echo synthetic 999", true),
             ("missing", true),
         ] {
-            let expected: Vec<_> = eager
-                .history()
-                .recent(query, 20, distinct, |_| true)?
-                .into_iter()
-                .map(|e| (e.writer.to_owned(), e.id.to_owned(), e.start_us))
-                .collect();
-            let (actual, report) = dir.select(query, 20, distinct, 0, |_| true)?;
-            let got: Vec<_> = actual
-                .into_iter()
-                .map(|e| (e.writer, e.id, e.start_us))
-                .collect();
-            assert_eq!(
-                got, expected,
+            let expected = eager.history().search(query, 20, distinct)?;
+            let (actual, _) = dir.select(query, 20, distinct, |_| true)?;
+            assert!(
+                actual.iter().map(Event::view).eq(expected),
                 "mismatch for query={query:?} distinct={distinct}"
             );
-            assert_eq!(report.blocks_total, 3);
         }
 
         // Broad query on a fresh directory should prune older blocks.
-        let mut fresh = BlockDirectory::open(&store, &id, &key, end, &cache_root)?;
-        let (_, report) = fresh.select("", 20, true, 0, |_| true)?;
+        let fresh = BlockDirectory::open(&store, &id, &key, end, &cache_root)?;
+        let (_, report) = fresh.select("", 20, true, |_| true)?;
         assert_eq!(report.blocks_opened, 1);
         assert_eq!(report.pruned_blocks, 2);
 
         // Missing query on a fresh directory should skip all blocks via the Bloom summary.
-        let mut fresh_miss = BlockDirectory::open(&store, &id, &key, end, &cache_root)?;
-        let (hits, report) = fresh_miss.select("nonexistent-command-xyz", 20, true, 0, |_| true)?;
+        let fresh_miss = BlockDirectory::open(&store, &id, &key, end, &cache_root)?;
+        let (hits, report) = fresh_miss.select("nonexistent-command-xyz", 20, true, |_| true)?;
         assert!(hits.is_empty());
         assert_eq!(report.blocks_opened, 0);
         assert_eq!(report.skipped_by_summary, 3);
+        assert!(
+            fresh_miss
+                .select(&"x".repeat(4097), 20, true, |_| true)
+                .is_err()
+        );
 
         // visit_prefix on a missing prefix should also skip every block.
         let mut visited = 0usize;
@@ -613,9 +718,9 @@ mod tests {
         assert_eq!(with_dir, without_dir);
         assert_ne!(with_dir.len(), 0);
 
-        let mut rebuilt = BlockDirectory::open(&store, &id, &key, end, &cache_root)?;
-        assert!(!rebuilt.directory_hit);
-        let (hits, _) = rebuilt.select("", 20, true, 0, |_| true)?;
+        let rebuilt = BlockDirectory::open(&store, &id, &key, end, &cache_root)?;
+        assert!(rebuilt.rebuilt.is_none());
+        let (hits, _) = rebuilt.select("", 20, true, |_| true)?;
         assert_eq!(hits.len(), 20);
 
         // Remove newest .block cache file: must fall back to decoding just that block.
@@ -625,8 +730,8 @@ mod tests {
             .join(id.writer())
             .join(format!("{newest_start}.block"));
         std::fs::remove_file(&block_path)?;
-        let mut missing_block = BlockDirectory::open(&store, &id, &key, end, &cache_root)?;
-        let (hits, report) = missing_block.select("", 20, true, 0, |_| true)?;
+        let missing_block = BlockDirectory::open(&store, &id, &key, end, &cache_root)?;
+        let (hits, report) = missing_block.select("", 20, true, |_| true)?;
         assert_eq!(hits.len(), 20);
         assert_eq!(report.fell_back_to_journal, 1);
 
@@ -635,6 +740,154 @@ mod tests {
         jf.seek(SeekFrom::Start(0))?;
         jf.write_all(&u32::MAX.to_le_bytes())?;
         assert!(BlockDirectory::open(&store, &id, &key, end, &cache_root).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn local_page_after_append_preserves_filters_and_ties() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let store = Store::new(tmp.path().join("state"))?;
+        let root = tmp.path().join("cache");
+        let (id, key) = store.reserve()?;
+        store.finish(&id, Some(&key))?;
+        populate(&store, &id, &key, 5000, "")?;
+        let query = RecentQuery {
+            text: "synthetic",
+            limit: 3,
+            distinct: true,
+        };
+        let read = || {
+            store
+                .local_recent(&id, &key, &root, query, |e| e.exit == 0)?
+                .ok_or(Error::Invalid)
+        };
+        let first = read()?;
+        let mut event = first[0].clone();
+        event.id = crate::identifier()?;
+        event.exit = 1;
+        event.start_us += 1;
+        store.append(&id, &key, &event)?;
+        let updated = BlockDirectory::open(&store, &id, &key, store.end(&key)?, &root)?;
+        assert!(updated.rebuilt.is_none());
+        assert!(read()? == first);
+        assert!(
+            store
+                .local_recent(&id, &key, &root, query, |_| true)?
+                .ok_or(Error::Invalid)?[0]
+                == event
+        );
+        let mut tied = event;
+        tied.start_us = 4095;
+        tied.command = "echo synthetic tied".into();
+        tied.id = "0000".into();
+        tied.exit = 0;
+        store.append(&id, &key, &tied)?;
+        let filtered = || {
+            store
+                .local_recent(&id, &key, &root, RecentQuery { limit: 1, ..query }, |e| {
+                    e.start_us <= 4095
+                })?
+                .ok_or(Error::Invalid)
+        };
+        assert!(filtered()? == [tied.clone()]);
+        assert!(filtered()? == [tied.clone()]);
+        store.import(&id, &key, vec![tied], false)?;
+        assert!(
+            store
+                .local_recent(&id, &key, &root, query, |_| true)?
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn same_length_purge_invalidates_both_directories() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let store = Store::new(tmp.path().join("state"))?;
+        let root = tmp.path().join("cache");
+        let (id, key) = store.reserve()?;
+        store.finish(&id, Some(&key))?;
+        store.provision(&id, &key)?;
+        populate(&store, &id, &key, 5000, "")?;
+        let query = RecentQuery {
+            text: "synthetic",
+            limit: 1,
+            distinct: false,
+        };
+        let read = |id: &Identity| {
+            store
+                .local_recent(id, &key, &root, query, |e| e.start_us == 1)?
+                .ok_or(Error::Invalid)
+        };
+        let first = read(&id)?;
+        let end = store.end(&key)?;
+        store.exchange(
+            &id,
+            &key,
+            tmp.path(),
+            crate::exchange::Operation::Purge(first[0].id.clone(), false),
+        )?;
+        assert_eq!(end, store.end(&key)?);
+        assert!(read(&id).is_err());
+        let current = store.identity()?;
+        assert!(read(&current)?.is_empty());
+        assert!(read(&current)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_identity_in_a_short_tail_is_still_one_execution() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let store = Store::new(tmp.path().join("state"))?;
+        let root = tmp.path().join("cache");
+        let (id, key) = store.reserve()?;
+        store.finish(&id, Some(&key))?;
+        populate(&store, &id, &key, 4096, "")?;
+        let query = RecentQuery {
+            text: "",
+            limit: 3,
+            distinct: false,
+        };
+        let read = || {
+            store
+                .local_recent(&id, &key, &root, query, |e| e.start_us == 1)?
+                .ok_or(Error::Invalid)
+        };
+        let first = read()?;
+        let mut event = first[0].clone();
+        store.append(&id, &key, &event)?;
+        event.start_us = 5000;
+        event.id = crate::identifier()?;
+        store.append(&id, &key, &event)?;
+        assert!(read()? == first);
+        assert!(read()? == first);
+        Ok(())
+    }
+
+    #[test]
+    fn appended_conflict_with_older_block_requires_full_validation() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let store = Store::new(tmp.path().join("state"))?;
+        let root = tmp.path().join("cache");
+        let (id, key) = store.reserve()?;
+        store.finish(&id, Some(&key))?;
+        populate(&store, &id, &key, 5000, "")?;
+        let query = RecentQuery {
+            text: "",
+            limit: 1,
+            distinct: false,
+        };
+        let mut old = store
+            .local_recent(&id, &key, &root, query, |e| e.start_us == 1)?
+            .ok_or(Error::Invalid)?
+            .remove(0);
+        old.command = "echo conflicting execution".into();
+        store.append(&id, &key, &old)?;
+        assert!(
+            store
+                .local_recent(&id, &key, &root, query, |_| true)
+                .is_err()
+        );
         Ok(())
     }
 
@@ -666,30 +919,30 @@ mod tests {
 
         // Measure on-demand open + first 20 distinct hits.
         let t1 = Instant::now();
-        let mut dir = BlockDirectory::open(&store, &id, &key, end, &cache_root)?;
-        let (hits, stats) = dir.select("", 20, true, 0, |_| true)?;
+        let dir = BlockDirectory::open(&store, &id, &key, end, &cache_root)?;
+        let (hits, stats) = dir.select("", 20, true, |_| true)?;
         let od_elapsed = t1.elapsed();
-        assert_eq!(hits.len(), 20);
+        assert!(hits.iter().map(Event::view).eq(eager_hits.iter().copied()));
         writeln!(
             std::io::stdout(),
             "rows={count} eager_first={eager_elapsed:?} on_demand_first={od_elapsed:?} dir_hit={} blocks={}/{} pruned={} bytes_decrypted={}",
-            stats.directory_hit,
+            dir.rebuilt.is_none(),
             stats.blocks_opened,
-            stats.blocks_total,
+            dir.block_count(),
             stats.pruned_blocks,
             stats.bytes_decrypted
         )?;
 
         for query in ["echo", "echo synthetic 999", "nonexistent-command-xyz"] {
             let t = Instant::now();
-            let (qh, qs) = dir.select(query, 20, true, 0, |_| true)?;
+            let (qh, qs) = dir.select(query, 20, true, |_| true)?;
             writeln!(
                 std::io::stdout(),
                 "  select={query:?} hits={} elapsed={:?} opened={}/{} pruned={} skipped_summary={} bytes_decrypted={}",
                 qh.len(),
                 t.elapsed(),
                 qs.blocks_opened,
-                qs.blocks_total,
+                dir.block_count(),
                 qs.pruned_blocks,
                 qs.skipped_by_summary,
                 qs.bytes_decrypted
@@ -704,11 +957,33 @@ mod tests {
                 "  prefix={prefix:?} hits={n} elapsed={:?} opened={}/{} skipped_summary={} bytes_decrypted={}",
                 t.elapsed(),
                 ps.blocks_opened,
-                ps.blocks_total,
+                dir.block_count(),
                 ps.skipped_by_summary,
                 ps.bytes_decrypted
             )?;
         }
+        let mut appended = hits[0].clone();
+        appended.start_us += 1;
+        appended.id = crate::identifier()?;
+        store.append(&id, &key, &appended)?;
+        let start = Instant::now();
+        let updated = store
+            .local_recent(
+                &id,
+                &key,
+                &cache_root,
+                RecentQuery {
+                    text: "",
+                    limit: 20,
+                    distinct: true,
+                },
+                |_| true,
+            )?
+            .ok_or(Error::Invalid)?;
+        let elapsed = start.elapsed();
+        assert!(updated[0] == appended);
+        writeln!(std::io::stdout(), "after_append={elapsed:?}")?;
+
         Ok(())
     }
 }

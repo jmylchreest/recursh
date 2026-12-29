@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Update the Linux Secret Service dependency zbus to 6.10.0 for RUSTSEC-2026-0740.
+
+### Changed
+
+- Give command prefixes a six-point bonus in balanced fuzzy search. Reuse eligible matches for frequency and balanced ranking within a single query.
+- Upgrade to Indicis 0.3.0 with only the segment and secret screening features. Prefix and fresh fuzzy searches can keep using indexed blocks while new commands await indexing.
+- Speed up local history and noninteractive literal searches by opening only candidate blocks from the encrypted cache. Reuse unchanged block summaries after a capture.
+
 ## [0.0.9](https://github.com/jmylchreest/recursh/compare/v0.0.8...v0.0.9) - 2026-12-27
 
 ### Added

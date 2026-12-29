@@ -82,6 +82,84 @@ A back-to-back 100,000-command Zsh run measured median query edits of 20.83 ms o
 
 In a separate in-memory comparison, 25 blocks each held four repetitions of 1,000 distinct commands (`git status project-0000` through `git status project-0999`). The prefix `git status project-099` returned 1,000 executions. Across 21 runs, summing the same timestamps took a median 1.89 ms by row scan and 0.68 ms by candidate stream. This excludes loading, decryption and ranking.
 
+### Indicis 0.3.0
+
+```sh
+cargo test --release --locked -p recursh-core --test timeline -- --ignored --nocapture
+```
+
+On 29 December 2026, six runs per version alternated the order of the two release binaries on one logical CPU. Each reopened 100,000 synthetic executions in memory. The table reports medians across runs. Each warm query used the median of 11 searches within a run.
+
+| Operation | 0.2.0 | 0.3.0 |
+| --- | ---: | ---: |
+| Reopen and return 10,000 distinct commands | 108.27 ms | 106.50 ms |
+| Warm `git`, 10,000 distinct | 7.58 ms | 7.57 ms |
+| Warm `git`, failures only, 10,000 distinct | 39.44 ms | 37.02 ms |
+| Warm `git`, 20 distinct | 11.5 µs | 11.5 µs |
+
+All seven query digests matched. Reopen and first search ranged from 96 to 137 ms with 0.2.0 and 95 to 131 ms with 0.3.0. Variation on this shared machine makes small timing differences inconclusive. This benchmark excludes decryption, live inserts and fuzzy ranking.
+
+### On-demand local history with Indicis 0.3
+
+```sh
+cargo test --release --locked -p recursh-store --lib benchmark_on_demand -- --ignored --nocapture
+RECURSH_BENCH_ROWS=1000000 cargo test --release --locked -p recursh-store --lib benchmark_on_demand -- --ignored --nocapture
+```
+
+On 29 December 2026, both readers used the same warm encrypted cache and scanned the committed journal. Each trial timed the full reader first and then the on-demand reader through the first 20 distinct commands with an empty query. The benchmark checks that every returned field agrees. The last column times a fresh local search after appending one execution, excluding the append itself.
+
+| Synthetic executions | Full load | On demand | Blocks opened | After append |
+| --- | ---: | ---: | ---: | ---: |
+| 100,000 (median of five) | 85.0 ms | 13.9 ms | 1 of 25 | 38.7 ms |
+| 1,000,000 (single trial) | 1,042.8 ms | 111.1 ms | 1 of 245 | 137.3 ms |
+
+The 100,000-row trials shared the machine with other work. After-append times ranged from 24.4 to 243.0 ms. These timings exclude initial directory construction, credential lookup and terminal output. They measure recent results in a time-ordered journal. The absent term `nonexistent-command-xyz` skipped all blocks. The query `echo synthetic 999` returned only 19 distinct matches and opened every block. The interactive picker still loads the full history.
+
+### Choosing the picker search plan
+
+```sh
+CARGO_PROFILE_RELEASE_LTO=off cargo test --locked --release -p recursh-cli --lib benchmark_search -- --ignored --nocapture --test-threads=1
+```
+
+The three benchmarks use synthetic data. `RECURSH_BENCH_ROWS` controls the size of the index and picker fixtures. Run `benchmark_search_picker` alone for a large history. The reported query times are median and p95 microseconds over 21 calls. The index benchmark compares the complete response of each indexed query against the corresponding scan before timing it.
+
+At 100,000 rows the resident view took 246 ms to construct before adding indexes. The separate analysed text fixture took 125 ms. These measurements exclude generating records. Bytes are Indicis charges for derived indexes, excluding the underlying view.
+
+| Optional engine | Additional build | Index bytes | Query | Scan median | Engine median |
+| --- | ---: | ---: | --- | ---: | ---: |
+| Equality | 81 ms | 24,535,245 | `git` with host, exit and time filters | 19.32 ms | 0.366 ms |
+| Trigram | 81 ms | 11,184,580 | `project1234` | 19.20 ms | 0.029 ms |
+| Trigram and equality | 172 ms | 35,714,225 | Same filtered `git` | 19.32 ms | 0.367 ms |
+| Terms | 77 ms | 16,365,666 | Analysed `project1234` | 46.52 ms | 0.056 ms |
+
+Every resident configuration scanned all 100,000 rows for the subsequence `gco`. Term analysis changes matching semantics. A temporary resident copy would also charge startup time on every picker invocation. The shipped binary keeps the segment reader. The extra engines are test dependencies.
+
+The ranking fixture gives each of 27 tasks one intended command. Inputs include abbreviations, partial commands and arguments. Fusion ranks distinct commands by text quality, directory, recency, frequency and session with weights 4, 2, 2, 1.5 and 1 respectively, or unit weights for RRF. Sum and maximum use reciprocal positions as input scores. Exact commands always come first. MRR@10 averages the reciprocal of the intended command's position, counting positions beyond ten as zero.
+
+| Ranker | First choice | MRR@10 |
+| --- | ---: | ---: |
+| Previous balanced | 24/27 | 0.944 |
+| RRF | 24/27 | 0.932 |
+| Weighted RRF | 25/27 | 0.963 |
+| Weighted sum | 23/27 | 0.914 |
+| Weighted maximum | 20/27 | 0.852 |
+| Balanced with prefix bonus | 26/27 | 0.981 |
+
+Every ranker put the intended command in the first five. This small labelled set informed the choice of ranker. Results may differ on other histories. The prefix bonus needs no extra ranked lists.
+
+For the picker comparison we ran the same harness before and after the ranking changes with Indicis 0.3 on one logical CPU, reversing the order for a second pair. Each range shows the two medians for a fresh balanced query returning 20 distinct commands from 100,000 indexed executions. These timings include matching and ranking and exclude opening history and drawing the terminal.
+
+| Query | Previous | Updated |
+| --- | ---: | ---: |
+| `git @host3` | 31.3–35.6 ms | 5.1–5.6 ms |
+| `git @host3 exit:1` | 32.3–32.9 ms | 4.7–5.1 ms |
+| `project1234` | 7.9–9.8 ms | 3.8–4.4 ms |
+| `gco` | 26.5–30.7 ms | 24.7–27.7 ms |
+
+In one additional pair with a million executions the median for `git @host3 exit:1` fell from 409 to 54 ms and `project1234` from 87 to 42 ms. Broad queries remained expensive. The median for `git` went from 569 to 528 ms. Other work ran concurrently, so small differences are inconclusive.
+
+For short filtered queries the picker checks packed metadata before fuzzy matching. Balanced and frequency ranking reuse at most 16,384 eligible executions from the counting pass. Beyond that threshold they rescan for ranking, keeping the full count and all eligible candidates. No result list survives a query or change of scope.
+
 ## Directory sync batch sizes
 
 Run the two-device benchmark with synthetic journals in a private temporary directory.
