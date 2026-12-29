@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.0.10](https://github.com/jmylchreest/recursh/compare/v0.0.9...v0.0.10) - 2026-12-29
+
+### Other
+
+- *(search)* accelerate local history and improve balanced ranking with Indicis 0.3 ([#92](https://github.com/jmylchreest/recursh/pull/92))
+
 ### Fixed
 
 - Update the Linux Secret Service dependency zbus to 6.10.0 for RUSTSEC-2026-0740.
