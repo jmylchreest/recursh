@@ -66,6 +66,18 @@ impl Query {
         self.since.as_ref().is_some_and(Since::moving)
     }
 }
+impl Query {
+    fn candidate_word(&self, filtered: bool) -> &str {
+        // For short queries with metadata filters a packed scan avoids
+        // resolving two index keys for every matching execution.
+        self.text
+            .split_whitespace()
+            .filter(|w| !filtered || w.len() > 3)
+            .max_by_key(|w| w.len())
+            .unwrap_or_default()
+    }
+}
+
 impl Filters {
     pub fn parse(&self, text: &str) -> Result<Query> {
         let mut q = Query {
@@ -236,25 +248,17 @@ impl super::View {
         let mut sample = 0;
         let mut cache = true;
         narrow.prepare(&q.text);
-        let word = q
-            .text
-            .split_whitespace()
-            .max_by_key(|w| w.len())
-            .unwrap_or_default();
-        // Count across the entire eligible history before applying the result limit.
+        let word = q.candidate_word(filtered);
+        let eligible = |e: recursh_core::Candidate<'a>| !filtered || self.matches(&e.event(), q);
+        let mut selected = None;
         let counts = if matches!(ranking, Ranking::Frequency | Ranking::Balanced) {
             let mut counts = ranking::Counts::new()?;
-            h.refine(&mut narrow.candidates, word, |e| {
-                (filtered && !self.matches(&e.event(), q)) || counts.record(e.command, matcher)
-            })?;
+            selected = counts.collect(h, &mut narrow.candidates, word, matcher, eligible)?;
             Some(counts)
         } else {
             None
         };
-        h.refine(&mut narrow.candidates, word, |e| {
-            if filtered && !self.matches(&e.event(), q) {
-                return true;
-            }
+        let mut rank_hit = |e: recursh_core::Candidate<'a>| {
             // Avoid a hash lookup on every execution in mostly unique histories.
             let priority = if let Some(counts) = &counts {
                 let Some(points) = counts.score(e, ranking) else {
@@ -313,7 +317,16 @@ impl super::View {
                 }
             }
             true
-        })?;
+        };
+        if let Some(rows) = selected {
+            for e in rows {
+                rank_hit(e);
+            }
+        } else {
+            h.refine(&mut narrow.candidates, word, |e| {
+                !eligible(e) || rank_hit(e)
+            })?;
+        }
         hits.sort_unstable_by_key(|row| row.0);
         seen.clear();
         Ok(hits
@@ -360,6 +373,70 @@ mod tests {
         View,
         matching::{Matcher, Mode},
     };
+
+    #[test]
+    fn balanced_prefers_command_prefix_but_keeps_exact_matches_first() -> Result<()> {
+        let mut history = History::default();
+        let view = View {
+            ranking: Some(Ranking::Balanced),
+            limit: 10,
+            ..View::default()
+        };
+        let q = view.filters.parse("git sta")?;
+        let m = Matcher::new(Mode::Fuzzy, &q.text);
+        for (i, cmd) in ["echo git sta", "git sta --help", "git sta", "git status"]
+            .into_iter()
+            .enumerate()
+        {
+            history.insert(benchmark::row(i, cmd.into(), 0))?;
+        }
+        let hits = view.results(&history, &q, &m, false)?;
+        assert_eq!(
+            hits.iter().map(|e| e.command).collect::<Vec<_>>(),
+            ["git sta", "git sta --help", "echo git sta", "git status"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn counted_queries_keep_scope_across_both_sides_of_the_reuse_limit() -> Result<()> {
+        let mut history = History::default();
+        let mut narrow = Narrow::default();
+        let mut view = View {
+            ranking: Some(Ranking::Frequency),
+            limit: 3,
+            ..View::default()
+        };
+        for i in 1..=16_384 {
+            let mut e = benchmark::row(i, "git status".into(), i64::try_from(i)?);
+            e.host = "other".into();
+            history.insert(e)?;
+        }
+        for n in 0..=1 {
+            if n == 1 {
+                history.insert(benchmark::row(0, "git log".into(), 20_000))?;
+            }
+            for text in ["git @host0", "git", "git @other", "git"] {
+                let q = view.filters.parse(text)?;
+                let m = Matcher::new(Mode::Fuzzy, &q.text);
+                for ranking in [Ranking::Frequency, Ranking::Balanced] {
+                    view.ranking = Some(ranking);
+                    let hits = view.narrowed(&history, &q, &m, false, &mut narrow)?;
+                    let expected = match text {
+                        "git @host0" => n,
+                        "git @other" => 1,
+                        _ => 1 + n,
+                    };
+                    assert_eq!(hits.len(), expected);
+                    if text == "git" {
+                        assert_eq!(hits[0].command, "git status");
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn narrowing_matches_full_ranking_across_edits_and_live_inserts() -> Result<()> {
         let view = View {
@@ -451,3 +528,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod benchmark;

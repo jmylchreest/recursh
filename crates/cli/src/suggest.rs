@@ -1,4 +1,4 @@
-use super::{Action, Identity, Key, Store, View, config::Config, open_history};
+use super::{Action, Identity, Key, Store, View, config::Config, history_scope};
 use anyhow::Result;
 use recursh_core::paths::Root;
 use std::{
@@ -31,7 +31,8 @@ pub fn run(action: &Action, store: &Store, id: &Identity, key: &Key) -> Result<(
         return output(scores);
     }
     scores.clear();
-    let (live, global) = open_history(action, store, id, key)?;
+    let (global, dir) = history_scope(action, store, id, key)?;
+    let live = recursh_store::LiveHistory::cached(store, id, key, dir, Root::Cache.resolve().ok())?;
     let mut view = View {
         host: config.search.hosts,
         picker_host: Some(gethostname::gethostname().to_string_lossy().into_owned()),

@@ -109,7 +109,7 @@ impl Rows {
         }
     }
 
-    pub fn candidates(&self) -> impl Iterator<Item = Candidate<'_>> {
+    pub fn candidates(&self) -> impl DoubleEndedIterator<Item = Candidate<'_>> {
         self.batches
             .iter()
             .flat_map(|batch| (0..batch.len()).map(move |index| batch.candidate(index)))

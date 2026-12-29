@@ -87,7 +87,11 @@ impl Node {
         self.store
             .include_shared(&self.id, &self.key, self.data(), &mut h)
             .unwrap();
-        h.events().map(|e| e.command.to_owned()).collect()
+        h.search("deploy-prod-", 100, true)
+            .unwrap()
+            .iter()
+            .map(|e| e.command.to_owned())
+            .collect()
     }
 
     fn suggest_prefix(&self, prefix: &str) -> Vec<String> {
@@ -95,11 +99,14 @@ impl Node {
         self.store
             .include_shared(&self.id, &self.key, self.data(), &mut h)
             .unwrap();
-        let mut matches: Vec<String> = h
-            .events()
-            .filter(|e| e.exit == 0 && e.command.starts_with(prefix))
-            .map(|e| e.command.to_owned())
-            .collect();
+        h.search("", 1, false).unwrap();
+        let mut matches = Vec::new();
+        h.visit_prefix(prefix, |e| {
+            if e.event().exit == 0 {
+                matches.push(e.command.to_owned());
+            }
+        })
+        .unwrap();
         matches.sort();
         matches.dedup();
         matches
@@ -421,5 +428,11 @@ async fn five_node_mixed_pairing_sync_deaddrop_and_autocomplete() {
         .exchange(&node2.id, &node2.key, node2.data(), Operation::Sync)
         .unwrap();
 
+    for node in [&node2, &node4] {
+        let mut hits = node.commands();
+        hits.sort();
+        assert_eq!(hits, expected);
+        assert_eq!(node.suggest_prefix("deploy-prod-"), expected);
+    }
     server.shutdown();
 }

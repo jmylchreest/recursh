@@ -322,7 +322,22 @@ fn live_history_tracks_peer_publication_and_local_commits() {
     a.run(Operation::Sync).unwrap();
     assert!(live.refresh().unwrap());
     assert_eq!(live.history().len(), 2);
+    assert_eq!(
+        live.history().search("remote", 1, true).unwrap()[0].writer,
+        a.id.writer()
+    );
     assert!(!live.refresh().unwrap());
+    live.set_scope(None).unwrap();
+    assert!(live.history().search("remote", 1, true).unwrap().is_empty());
+    assert_eq!(
+        live.history().search("local", 1, true).unwrap()[0].writer,
+        b.id.writer()
+    );
+    live.set_scope(Some(b.dir.clone())).unwrap();
+    assert_eq!(
+        live.history().search("remote", 1, true).unwrap()[0].writer,
+        a.id.writer()
+    );
     b.store.set_active(&b.id, false).unwrap();
     assert!(live.refresh().is_err());
 }

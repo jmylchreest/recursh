@@ -11,6 +11,7 @@ publish = false
 repository = "https://github.com/jmylchreest/recursh"
 
 [workspace.dependencies]
+indicis = { version = "=0.3.0", git = "https://github.com/jmylchreest/indicis", rev = "f79ca1394fc9d8c2e9e6593c0a0e9479989a6b07", default-features = false }
 gethostname = "=1.1.0"
 recursh-core = { version = "0.0.9", path = "crates/core" }
 recursh-store = { version = "0.0.9", path = "crates/store" }

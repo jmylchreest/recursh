@@ -477,12 +477,12 @@ fn read_key(action: &Action, id: &Identity) -> Result<Key> {
         Err(_) => anyhow::bail!("locked, run recursh unlock"),
     }
 }
-fn open_history<'a>(
+fn history_scope(
     action: &Action,
-    store: &'a Store,
-    id: &'a Identity,
-    key: &'a Key,
-) -> Result<(recursh_store::LiveHistory<'a>, bool)> {
+    store: &Store,
+    id: &Identity,
+    key: &Key,
+) -> Result<(bool, Option<PathBuf>)> {
     let global = match action {
         Action::Audit { shared, .. } => *shared,
         Action::Search { view, .. } | Action::History { view } | Action::Stats { view, .. } => {
@@ -493,17 +493,7 @@ fn open_history<'a>(
     // Global is a search preference even when no peer exchange exists yet.
     let shared = global && (matches!(action, Action::Audit { .. }) || store.enrolled(id, key)?);
     let dir = shared.then(|| Root::Data.resolve()).transpose()?;
-    let show_progress = matches!(
-        action,
-        Action::Search {
-            interactive: true,
-            ..
-        }
-    ) || matches!(action, Action::Hook {mode,..} if mode=="select");
-    let live = picker::loading(show_progress, || {
-        recursh_store::LiveHistory::cached(store, id, key, dir, Root::Cache.resolve().ok())
-    })?;
-    Ok((live, global))
+    Ok((global, dir))
 }
 
 fn read_history(action: Action, store: &Store, id: &Identity) -> Result<()> {
@@ -512,8 +502,18 @@ fn read_history(action: Action, store: &Store, id: &Identity) -> Result<()> {
     if matches!(&action,Action::Hook{mode,..} if mode=="suggest") {
         return suggest::run(&action, store, id, &key);
     }
-    let (mut live, global) = open_history(&action, store, id, &key)?;
-    let history = live.history();
+    let (global, dir) = history_scope(&action, store, id, &key)?;
+    let open = |progress| {
+        picker::loading(progress, || {
+            recursh_store::LiveHistory::cached(
+                store,
+                id,
+                &key,
+                dir.clone(),
+                Root::Cache.resolve().ok(),
+            )
+        })
+    };
     let check = || store.validate(id);
     let (mut view, query, all, interactive, widget) = match action {
         Action::Search {
@@ -550,7 +550,10 @@ fn read_history(action: Action, store: &Store, id: &Identity) -> Result<()> {
         Action::Stats { mut view, .. } => {
             view.prepare(store, id, &key)?;
             let q = view.filters.parse("")?;
-            let rows = history.top(view.limit as usize, |e| view.matches(e, &q));
+            let live = open(false)?;
+            let rows = live
+                .history()
+                .top(view.limit as usize, |e| view.matches(e, &q));
             check()?;
             if view.json {
                 for (command, count) in rows {
@@ -566,7 +569,7 @@ fn read_history(action: Action, store: &Store, id: &Identity) -> Result<()> {
             return Ok(());
         }
         Action::Audit { .. } => {
-            return audit(history, store, id);
+            return audit(open(false)?.history(), store, id);
         }
         _ => unreachable!(),
     };
@@ -575,6 +578,7 @@ fn read_history(action: Action, store: &Store, id: &Identity) -> Result<()> {
         view.scope.shared = global;
         view.picker_host = Some(gethostname::gethostname().to_string_lossy().into_owned());
         ensure!(query.len() <= 4096, "initial query too long");
+        let mut live = open(true)?;
         if let Some(selection) = picker::pick(&mut live, view, query, all, widget, || {
             if store.enrolled(id, &key)? {
                 Ok(Some(Root::Data.resolve()?))
@@ -590,18 +594,54 @@ fn read_history(action: Action, store: &Store, id: &Identity) -> Result<()> {
             }
         }
     } else {
-        let parsed = view.filters.parse(&query)?;
-        let matcher =
-            matching::Matcher::new(view.mode.unwrap_or(matching::Mode::Literal), &parsed.text);
-        let rows = view.results(history, &parsed, &matcher, all)?;
-        check()?;
-        if view.json {
-            for e in rows {
-                writeln!(out, "{}", serde_json::to_string(&e)?)?;
-            }
-        } else {
-            console::events(&mut out, &rows)?;
+        print_results(store, id, &key, dir, &view, &query, all)?;
+    }
+    Ok(())
+}
+
+fn print_results(
+    store: &Store,
+    id: &Identity,
+    key: &Key,
+    dir: Option<PathBuf>,
+    view: &View,
+    query: &str,
+    all: bool,
+) -> Result<()> {
+    let mut out = io::stdout();
+    let cache = Root::Cache.resolve().ok();
+    let parsed = view.filters.parse(query)?;
+    let matcher =
+        matching::Matcher::new(view.mode.unwrap_or(matching::Mode::Literal), &parsed.text);
+    let live;
+    let page;
+    let rows = if dir.is_none()
+        && matcher.indexed()
+        && let Some(root) = &cache
+        && let Some(events) = store.local_recent(
+            id,
+            key,
+            root,
+            recursh_store::RecentQuery {
+                text: &parsed.text,
+                limit: view.limit as usize,
+                distinct: !all,
+            },
+            |e| view.matches(e, &parsed),
+        )? {
+        page = events;
+        page.iter().map(Event::view).collect()
+    } else {
+        live = recursh_store::LiveHistory::cached(store, id, key, dir, cache)?;
+        view.results(live.history(), &parsed, &matcher, all)?
+    };
+    store.validate(id)?;
+    if view.json {
+        for e in rows {
+            writeln!(out, "{}", serde_json::to_string(&e)?)?;
         }
+    } else {
+        console::events(&mut out, &rows)?;
     }
     Ok(())
 }

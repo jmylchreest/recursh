@@ -161,21 +161,7 @@ impl Store {
                     .collect())
             })?;
         }
-        let mut raw_blocks = Vec::new();
-        self.journal_blocks(id, key, end, |start, aad, _| {
-            let mut tag = [0u8; 32];
-            tag.copy_from_slice(aad);
-            raw_blocks.push((start, 0u64, tag));
-            Ok(())
-        })?;
-        for i in 0..raw_blocks.len() {
-            let next = if i + 1 < raw_blocks.len() {
-                raw_blocks[i + 1].0
-            } else {
-                end
-            };
-            raw_blocks[i].1 = next.saturating_sub(raw_blocks[i].0);
-        }
+        let raw_blocks = self.block_tags(id, key, end)?;
         let summaries = super::directory::load_summaries(&cache, id, key, end, &raw_blocks);
         for (start, len, aad) in raw_blocks {
             if summaries
@@ -186,7 +172,7 @@ impl Store {
                 continue;
             }
             block(&format!("{start}.prefix"), &aad, &|| {
-                super::directory::decode_single_block(self, id, key, start, start + len)
+                super::directory::decode_checked(self, id, key, start, len, &aad)
             })?;
         }
         self.validate(id)?;

@@ -165,8 +165,8 @@ struct Timeline {
 impl Timeline {
     fn append(&mut self, segment: Segment, newest: i64) -> Result<(), Error> {
         self.staged.push((newest, segment));
-        // Indicis limits each view to 256 layers. Seal full groups independently
-        // so neither large journals nor repeated live refreshes hit that limit.
+        // Indicis 0.3 repacks larger groups. Keep the cached indexes intact
+        // and let recent searches skip whole groups by timestamp.
         if self.staged.len() == 256 {
             self.seal()?;
         }
@@ -222,7 +222,7 @@ impl History {
         mut visit: impl FnMut(Candidate<'a>),
     ) -> Result<bool, Error> {
         let mut index = self.index.borrow_mut();
-        if index.unindexed_imports != 0 || !index.pending.is_empty() {
+        if index.unindexed_imports != 0 || (index.blocks.is_empty() && index.staged.is_empty()) {
             return Ok(false);
         }
         index.seal()?;
@@ -231,6 +231,20 @@ impl History {
                 let (writer, id) = key.map_err(|_| Error::Invalid)?;
                 visit(self.rows.candidate(writer, id).ok_or(Error::Invalid)?);
             }
+        }
+        // A live tail should not force a scan of every sealed execution.
+        // The fuzzy caller verifies all words, including on unindexed rows.
+        for record in &index.pending {
+            if let CandidateQuery::Prefix(prefix) = query
+                && !record.text.starts_with(prefix)
+            {
+                continue;
+            }
+            visit(
+                self.rows
+                    .candidate(&record.namespace, &record.id)
+                    .ok_or(Error::Invalid)?,
+            );
         }
         Ok(true)
     }
@@ -273,7 +287,7 @@ impl History {
         self.rows.refine(set, keep);
         Ok(())
     }
-    pub fn candidates(&self) -> impl Iterator<Item = Candidate<'_>> {
+    pub fn candidates(&self) -> impl DoubleEndedIterator<Item = Candidate<'_>> {
         self.rows.candidates()
     }
     pub fn events(&self) -> impl Iterator<Item = EventRef<'_>> {
@@ -413,6 +427,19 @@ impl History {
         distinct: bool,
     ) -> Result<Vec<EventRef<'_>>, Error> {
         self.select(text, limit, distinct, |_, _| true)
+    }
+
+    /// Check the same request limits when block summaries excluded every segment.
+    /// # Errors
+    /// Rejects invalid or over-budget literal requests.
+    pub fn validate_literal(text: &str, limit: usize) -> Result<(), Error> {
+        let mut query = Request::literal(text);
+        query.order = Order::Recent;
+        query.limit = limit;
+        Segments::default()
+            .recent(&query, |_, _| true, || false)
+            .map(drop)
+            .map_err(|_| Error::Invalid)
     }
 
     fn select(

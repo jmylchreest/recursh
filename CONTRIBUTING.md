@@ -36,7 +36,7 @@ Use `./.aide/bin/aide share show` to preview the policy. Run `./scripts/aide-sha
 
 ## Changes to Indicis
 
-Recursh builds directly from the public Indicis Git repository. Keep the full revision in `crates/core/Cargo.toml` and commit the matching `Cargo.lock`.
+Recursh builds directly from the public Indicis Git repository. Keep the full revision in the workspace `Cargo.toml` and commit the matching `Cargo.lock`.
 
 For a search engine bug or performance problem, check [Indicis issues](https://github.com/jmylchreest/indicis/issues) and [pull requests](https://github.com/jmylchreest/indicis/pulls) first. Share a minimal synthetic example, the pinned revision and expected behaviour. Send reusable fixes upstream with a regression test. Link any temporary workaround here to its upstream issue. Once the fix lands, update the pin, remove the workaround where possible and run `./dev check`.
 

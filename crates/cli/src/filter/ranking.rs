@@ -22,7 +22,37 @@ impl<'a> Counts<'a> {
         })
     }
 
-    pub(super) fn record(&mut self, command: &'a str, matcher: &Matcher) -> bool {
+    // Frequency needs all eligible executions. Reuse small result sets only
+    // within this query so live updates and scope changes cannot stale them.
+    pub(super) fn collect(
+        &mut self,
+        history: &'a recursh_core::History,
+        set: &mut recursh_core::CandidateSet,
+        word: &str,
+        matcher: &Matcher,
+        eligible: impl Fn(Candidate<'a>) -> bool,
+    ) -> anyhow::Result<Option<Vec<Candidate<'a>>>> {
+        let mut selected = Some(Vec::new());
+        history.refine(set, word, |e| {
+            if !eligible(e) {
+                return true;
+            }
+            if !self.record(e.command, matcher) {
+                return false;
+            }
+            if let Some(rows) = &mut selected {
+                if rows.len() == 16384 {
+                    selected = None;
+                } else {
+                    rows.push(e);
+                }
+            }
+            true
+        })?;
+        Ok(selected)
+    }
+
+    fn record(&mut self, command: &'a str, matcher: &Matcher) -> bool {
         if let Some((count, _)) = self.commands.get_mut(command) {
             *count += 1;
             return true;
@@ -39,7 +69,10 @@ impl<'a> Counts<'a> {
         } else {
             35
         };
-        self.commands.insert(command, (1, quality));
+        self.commands.insert(
+            command,
+            (1, quality + 6 * u8::from(matcher.prefix(command))),
+        );
         true
     }
 

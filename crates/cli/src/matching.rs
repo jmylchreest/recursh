@@ -60,6 +60,10 @@ impl Matcher {
         self.text.is_empty() || (!self.folded && self.mode != Mode::Fuzzy)
     }
 
+    pub fn prefix(&self, cmd: &str) -> bool {
+        cmd.starts_with(&self.text)
+    }
+
     pub fn whole_words(&self, cmd: &str) -> bool {
         self.words.iter().all(|word| {
             cmd.split_whitespace().any(|token| {
