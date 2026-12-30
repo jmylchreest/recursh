@@ -1751,7 +1751,7 @@ dependencies = [
 
 [[package]]
 name = "recursh-cli"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "anyhow",
  "base64ct",
@@ -1783,7 +1783,7 @@ dependencies = [
 
 [[package]]
 name = "recursh-core"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "indicis",
  "regex",
@@ -1795,7 +1795,7 @@ dependencies = [
 
 [[package]]
 name = "recursh-relay"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "anyhow",
  "base64ct",
@@ -1818,7 +1818,7 @@ dependencies = [
 
 [[package]]
 name = "recursh-relay-proto"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "curve25519-dalek",
  "ed25519-dalek",
@@ -1835,7 +1835,7 @@ dependencies = [
 
 [[package]]
 name = "recursh-store"
-version = "0.0.10"
+version = "0.0.11"
 dependencies = [
  "aes-gcm",
  "age",
