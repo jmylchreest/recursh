@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Update Indicis to 0.3.1. Existing history and search caches remain compatible without a rebuild.
+
 ## [0.0.10](https://github.com/jmylchreest/recursh/compare/v0.0.9...v0.0.10) - 2026-12-29
 
 ### Other
