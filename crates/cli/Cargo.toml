@@ -34,7 +34,7 @@ tokio = { workspace = true, optional = true }
 anyhow = "=1.0.105"
 clap = { version = "=4.6.10", features = ["derive"] }
 crossterm = "=0.29.0"
-rpassword = "=7.5.5"
+rpassword = "=8.0.0"
 serde_json.workspace = true
 zeroize.workspace = true
 wait-timeout = "=0.2.1"
