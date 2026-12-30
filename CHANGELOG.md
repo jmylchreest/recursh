@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.0.11](https://github.com/jmylchreest/recursh/compare/v0.0.10...v0.0.11) - 2026-12-30
+
+### Other
+
+- update Cargo.lock dependencies
+- update Cargo.toml dependencies
+
 ### Changed
 
 - Update Indicis to 0.3.1. Existing history and search caches remain compatible without a rebuild.

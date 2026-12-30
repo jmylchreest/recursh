@@ -4,7 +4,7 @@ resolver = "3"
 
 [workspace.package]
 license = "MIT"
-version = "0.0.10"
+version = "0.0.11"
 edition = "2024"
 rust-version = "1.97"
 publish = false
@@ -13,9 +13,9 @@ repository = "https://github.com/jmylchreest/recursh"
 [workspace.dependencies]
 indicis = { version = "=0.3.1", git = "https://github.com/jmylchreest/indicis", rev = "44f2c5906d4dcba1202927a5b7e4077946684c6e", default-features = false }
 gethostname = "=1.1.0"
-recursh-core = { version = "0.0.10", path = "crates/core" }
-recursh-store = { version = "0.0.10", path = "crates/store" }
-recursh-relay-proto = { version = "0.0.10", path = "crates/relay-proto" }
+recursh-core = { version = "0.0.11", path = "crates/core" }
+recursh-store = { version = "0.0.11", path = "crates/store" }
+recursh-relay-proto = { version = "0.0.11", path = "crates/relay-proto" }
 anyhow = "=1.0.105"
 base64ct = { version = "=1.8.3", features = ["alloc"] }
 clap = { version = "=4.6.10", features = ["derive"] }
